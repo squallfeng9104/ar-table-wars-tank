@@ -1,0 +1,5 @@
+*.orig.html
+*.orig.js
+*.log
+.DS_Store
+Thumbs.db
