@@ -1,33 +1,48 @@
-// Invite-only multiplayer mode (up to 3 players, shared preset maps).
-// Host runs the battle authoritatively; guests mirror the same snapshot and forward commands.
-// Loaded only by mp.html; single-player index.html behaves exactly as before.
+// Invite-only multiplayer mode (up to 3 players, fixed preset maps).
+// - Co-op: everyone commands team 0 (blue) together vs AI team 1, each with their own independent camera.
+// - PvP: 2 players = 1v1 (blue vs red), 3 players = 3-way FFA (blue vs red vs green), each controlling their own faction.
+// Host advances the simulation authoritatively; guests run local camera + local selection and send semantic orders
+// (unit IDs, world destinations, target IDs, skill aims) to the host, validated against the sender's team.
+// Loaded only by mp.html; single-player index.html is untouched.
 import { MAPS, getMap } from './maps.js';
+import { SKILLS, BY_ID } from './skills.js';
+import { JET } from './battle.js';
+import { TEAM } from './models.js';
 import { createDemo } from './demo.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, html, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
-const waitFor = (fn, ms = 30000) => new Promise((ok, no) => {
+const waitFor = (fn, ms = 45000) => new Promise((ok, no) => {
   const t0 = performance.now();
   const tick = () => { if (fn()) return ok(fn()); if (performance.now() - t0 > ms) return no(new Error('游戏初始化超时')); setTimeout(tick, 80); };
   tick();
 });
-const MP_FX = new Set(['fire', 'impact', 'burst', 'skill', 'cluster', 'mine', 'ricochet', 'bump', 'hqdown',
-  'inter', 'launch', 'round', 'beam', 'mgburst', 'mground', 'jetdown', 'jetcrash', 'jetgun', 'jet']);
+const esc = s => String(s ?? '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+const TEAM_NAME = t => ['蓝方', '红方', '绿方'][t] || `第${t + 1}方`;
+const TEAM_COLOR = t => (TEAM[t]?.ui || '#5bb8ff');
+// FX kinds forwarded from authoritative host simulation -> guest Game visual handlers
+const FX_OK = new Set(['fire', 'impact', 'burst', 'skill', 'cluster', 'mine', 'inter', 'launch', 'round', 'beam',
+  'mgburst', 'mground', 'jetgun', 'jetdown', 'jetcrash', 'ricochet', 'bump']);
+const SH_KINDS = ['shell', 'round', 'missile', 'bomb'];
+const STANCES = new Set(['assault', 'hold', 'spread', 'overwatch']);
 
 const MP = window.twMp = {
   ws: null, code: '', self: '', seat: -1, host: false, room: null,
-  active: false, demo: null, mapId: 'oak-classic', seed: 0,
-  snap: null, lastSnap: 0, lastCam: 0, patched: false, origOnEvent: null,
-  aliveSeen: new Map(), hostTimer: 0, name: '玩家',
+  mode: 'pvp', active: false, entering: false, myTeam: 0, teamCount: 2,
+  demo: null, mapId: 'triad-bastion', seed: 0,
+  snap: null, snapDirty: false, patched: false, origOnEvent: null,
+  hostTimer: 0, hudTimer: 0, overTimer: 0, sentOver: false, resultShown: false,
+  followCam: false, selGroup: 'all', aimSkill: null, aim0: null, lastTap: { t: 0, u: null },
+  pointers: new Map(), ptrMode: null, pinch: 0, name: '玩家', jetCache: new Map(), error: null,
   get tw() { return window.tw; },
 };
 
 function css() {
   if ($('#mpStyle')) return;
   const s = el('style', `
-#mpLobby{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(6,8,10,.76);backdrop-filter:blur(8px);font:14px/1.5 system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#eef0f2}
+#mpLobby{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(6,8,10,.78);backdrop-filter:blur(8px);font:14px/1.5 system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#eef0f2}
 #mpLobby.on{display:flex}
-#mpLobby .box{width:min(520px,94vw);max-height:92vh;overflow:auto;background:#17191c;border:1px solid #343840;border-radius:18px;padding:22px 24px;box-shadow:0 24px 80px rgba(0,0,0,.55)}
+#mpLobby .box{width:min(560px,94vw);max-height:92vh;overflow:auto;background:#17191c;border:1px solid #343840;border-radius:18px;padding:22px 24px;box-shadow:0 24px 80px rgba(0,0,0,.55)}
 #mpLobby h2{margin:0 0 4px;font-size:21px;font-weight:800}
 #mpLobby .sub{color:#9aa1aa;font-size:12px;margin:0 0 16px}
 #mpLobby .f{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
@@ -38,35 +53,39 @@ function css() {
 #mpLobby button{border:1px solid #4a505a;background:#2b2f36;color:#f0f2f5;border-radius:10px;padding:10px 16px;font-weight:700;font-size:13px;cursor:pointer}
 #mpLobby button.pri{background:#2f6fd0;border-color:#4d8ae8;color:#fff}
 #mpLobby button:disabled{opacity:.45;cursor:default}
+#mpLobby .seg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#mpLobby .seg button.sel{background:#2f6fd0;border-color:#5b9bf0;color:#fff}
 #mpLobby .card{background:#202329;border:1px solid #353a43;border-radius:12px;padding:12px 14px;margin:12px 0}
 #mpLobby .seats{display:grid;gap:7px;margin:10px 0}
 #mpLobby .seat{display:flex;justify-content:space-between;align-items:center;background:#25282e;border:1px solid #363b44;border-radius:9px;padding:8px 12px;font-size:13px}
 #mpLobby .seat.empty{color:#7b828c;border-style:dashed}
-#mpLobby .tag{font-size:10px;padding:2px 7px;border-radius:6px;background:#2f6fd0;color:#fff;font-weight:800}
+#mpLobby .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+#mpLobby .tag{font-size:10px;padding:2px 7px;border-radius:6px;background:#2f6fd0;color:#fff;font-weight:800;margin-left:4px}
 #mpLobby .err{color:#ff9f8f;font-size:12px;min-height:18px}
-#mpLobby .hint{color:#9aa1aa;font-size:11.5px}
-#mpLobby a{color:#7db3ff}
-#mpBar{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:30;display:none;align-items:center;gap:8px;background:rgba(18,20,23,.88);border:1px solid #3a4049;border-radius:999px;padding:5px 13px;color:#e7ebf0;font:600 11.5px/1.4 system-ui,"Microsoft YaHei",sans-serif;pointer-events:auto}
+#mpLobby .hint{color:#9aa1aa;font-size:11.5px;line-height:1.55}
+#mpBar{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:32;display:none;align-items:center;gap:9px;background:rgba(18,20,23,.9);border:1px solid #3a4049;border-radius:999px;padding:5px 13px;color:#e7ebf0;font:600 11.5px/1.4 system-ui,"Microsoft YaHei",sans-serif;pointer-events:auto;white-space:nowrap;max-width:96vw}
 #mpBar.on{display:flex}
-#mpBar b{color:#8fd0ff;font-family:ui-monospace,Consolas,monospace;letter-spacing:.1em}
-#mpBar span{color:#9aa1aa}
-#mpBar button{background:#2b2f36;color:#eef0f2;border:1px solid #4a505a;border-radius:999px;padding:3px 10px;font-size:11px;cursor:pointer}
+#mpBar b{color:#8fd0ff;font-family:ui-monospace,Consolas,monospace;letter-spacing:.08em}
+#mpBar .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+#mpBar button{background:#2b2f36;color:#eef0f2;border:1px solid #4a505a;border-radius:999px;padding:3px 9px;font-size:11px;cursor:pointer}
+#mpBar label{font-size:11px;color:#cbd2dc;display:inline-flex;align-items:center;gap:3px;cursor:pointer}
 `, '');
   s.id = 'mpStyle'; document.head.append(s);
 }
 
 function lobby() {
   css();
+  if (MP.active) { /* leave battle view to room screen */ }
   const old = $('#mpLobby'); old?.remove();
   const root = el('div'); root.id = 'mpLobby'; document.body.append(root);
   const q = new URLSearchParams(location.search);
   root.innerHTML = `<div class="box">
     <h2>餐桌坦克战 · 联机房间</h2>
-    <p class="sub">邀请制 · 最多 3 人同桌联机 · 使用固定桌面地图，所有人看到同一局战斗</p>
-    <div class="card">
-      <div class="f"><input id="mpName" type="text" maxlength="18" placeholder="你的昵称" value="${(q.get('name') || MP.name || '玩家').replace(/"/g, '&quot;')}"></div>
+    <p class="sub">邀请制 · 最多 3 人 · 固定桌面地图 · 各自独立镜头 · 1v1 对抗 / 三方混战 / 同队合作</p>
+    <div class="card" id="mpJoinCard">
+      <div class="f"><input id="mpName" type="text" maxlength="18" placeholder="你的昵称" value="${esc(q.get('name') || MP.name || '玩家')}"></div>
       <div class="f"><button class="pri" id="mpCreate">创建房间（成为房主）</button></div>
-      <div class="f"><input id="mpCode" type="text" maxlength="6" placeholder="输入 6 位邀请码" style="flex:1;min-width:140px;text-transform:uppercase;letter-spacing:.16em" value="${(q.get('code') || '').toUpperCase()}"><button id="mpJoin">加入房间</button></div>
+      <div class="f"><input id="mpCode" type="text" maxlength="6" placeholder="输入 6 位邀请码" style="flex:1;min-width:140px;text-transform:uppercase;letter-spacing:.16em" value="${esc((q.get('code') || '').toUpperCase())}"><button id="mpJoin">加入房间</button></div>
       <div class="err" id="mpErr"></div>
     </div>
     <div id="mpRoom" style="display:none">
@@ -76,9 +95,15 @@ function lobby() {
         <div class="hint" id="mpInviteUrl" style="word-break:break-all;margin-top:6px"></div>
       </div>
       <div class="card"><div class="hint" style="margin-bottom:6px">房间成员（最多 3 人）</div><div class="seats" id="mpSeats"></div></div>
-      <div class="card" id="mpSetup"><div class="hint" style="margin-bottom:6px">战场地图（房主选择）</div>
-        <div class="f"><select id="mpMap" style="flex:1">${MAPS.map(m => `<option value="${m.id}">${m.nameZh}</option>`).join('')}</select><button class="pri" id="mpStart" disabled>开始联机战斗</button></div>
-        <div class="hint" style="margin-top:6px">房主推进战局，其余玩家同步画面并共同指挥蓝方；所有人共享同一镜头与操作。</div>
+      <div class="card" id="mpSetup">
+        <div class="hint" style="margin-bottom:6px">玩法模式（房主设置）</div>
+        <div class="seg f" style="margin-top:4px">
+          <button id="mpModePvp" data-mode="pvp">⚔ 对战模式（各控一方）</button>
+          <button id="mpModeCoop" data-mode="coop">🤝 合作模式（同队打电脑）</button>
+        </div>
+        <div class="hint" id="mpModeHint" style="margin-bottom:10px"></div>
+        <div class="f"><label class="hint" for="mpMap">地图</label><select id="mpMap" style="flex:1">${mapOptions()}</select></div>
+        <div class="f" style="justify-content:space-between"><button class="pri" id="mpStart" disabled>开始联机战斗</button><span class="hint" id="mpStartHint"></span></div>
       </div>
       <div class="f"><button id="mpLeave">离开房间</button></div>
       <div class="err" id="mpRoomErr"></div>
@@ -95,8 +120,9 @@ function lobby() {
     MP.ws = ws; MP.code = code;
     ws.onmessage = ev => { let d; try { d = JSON.parse(ev.data); } catch { return; } onMsg(d, root); };
     ws.onclose = () => {
-      if (MP.active) { MP.active = false; $('#mpBar')?.classList.remove('on'); }
-      if ($('#mpLobby')) err('连接已断开');
+      if (MP.active) stopMatchTimers();
+      if (MP.room) { MP.room = null; $('#mpRoom')?.style && ($('#mpRoom').style.display = 'none'); $('#mpJoinCard')?.style && ($('#mpJoinCard').style.display = ''); }
+      if ($('#mpLobby')) err('连接已断开，请重新创建或加入房间');
     };
     ws.onerror = () => err('无法连接到联机服务，请确认服务已启动');
   };
@@ -104,7 +130,7 @@ function lobby() {
   $r('#mpCreate').onclick = async () => {
     err(''); MP.name = $r('#mpName').value.trim() || '房主';
     try {
-      const r = await fetch('/api/room', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: MP.name }) }).then(x => x.json());
+      const r = await fetch('/api/room', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: MP.name, mode: MP.mode || 'pvp' }) }).then(x => x.json());
       connect(r.code, MP.name);
     } catch (e) { err('创建房间失败：' + e.message); }
   };
@@ -118,114 +144,269 @@ function lobby() {
   if (q.get('code') && /^[A-Z0-9]{6}$/i.test(q.get('code'))) setTimeout(() => window.mpTestJoin(q.get('code').toUpperCase(), MP.name), 300);
 }
 
+function mapOptions() {
+  const rec = MAPS.filter(m => m.mp3), rest = MAPS.filter(m => !m.mp3);
+  return `<optgroup label="三方混战专用地图（1v1 也可用）">${rec.map(m => `<option value="${m.id}">${m.nameZh} ${m.tw.toFixed(1)}×${m.td.toFixed(2)}m</option>`).join('')}</optgroup>` +
+    `<optgroup label="经典与战役地图">${rest.map(m => `<option value="${m.id}">${m.nameZh}</option>`).join('')}</optgroup>`;
+}
+
 function renderRoom(root) {
+  root = root || $('#mpLobby'); if (!root) return;
   const r = MP.room; if (!r) return;
+  MP.mode = r.mode || 'pvp';
   root.querySelector('#mpRoom').style.display = '';
   root.querySelector('#mpRoomCode').textContent = MP.code;
   const url = `${location.origin}/mp.html?code=${MP.code}`;
   root.querySelector('#mpInviteUrl').textContent = url;
   root.querySelector('#mpCopy').onclick = () => navigator.clipboard?.writeText(url).then(() => { root.querySelector('#mpCopy').textContent = '已复制 ✓'; }).catch(() => { });
   const seats = root.querySelector('#mpSeats'); seats.innerHTML = '';
+  const pvp = r.mode !== 'coop';
   for (let i = 0; i < 3; i++) {
-    const p = r.players[i];
+    const p = r.players[i], col = pvp ? TEAM_COLOR(i) : TEAM_COLOR(0);
     seats.append(el('div', p
-      ? `<span>${i + 1} 号位 · ${p.name.replace(/</g, '&lt;')} ${p.host ? '<span class="tag">房主</span>' : ''} ${p.name === MP.self ? '<span class="tag" style="background:#3a7d5c">你</span>' : ''}</span><span class="hint">${p.host ? '可开始战斗' : '已加入'}</span>`
+      ? `<span><i class="dot" style="background:${col}"></i>${i + 1} 号位 · ${esc(p.name)} ${p.host ? '<span class="tag">房主</span>' : ''} ${p.name === MP.self ? '<span class="tag" style="background:#3a7d5c">你</span>' : ''}</span><span class="hint" style="color:${col}">${pvp ? TEAM_NAME(i) + '阵营' : '蓝方同队'}</span>`
       : `<span>${i + 1} 号位 · 空位</span><span class="hint">等待邀请</span>`, 'seat' + (p ? '' : ' empty')));
   }
-  root.querySelector('#mpMap').value = r.mapId || MP.mapId;
-  root.querySelector('#mpMap').disabled = !MP.host;
-  root.querySelector('#mpMap').onchange = e => send({ t: 'config', mapId: e.target.value });
-  root.querySelector('#mpStart').disabled = !MP.host || r.started;
+  root.querySelector('#mpModePvp').classList.toggle('sel', pvp);
+  root.querySelector('#mpModeCoop').classList.toggle('sel', !pvp);
+  root.querySelector('#mpModePvp').disabled = !MP.host;
+  root.querySelector('#mpModeCoop').disabled = !MP.host;
+  root.querySelector('#mpModePvp').onclick = () => send({ t: 'config', mode: 'pvp' });
+  root.querySelector('#mpModeCoop').onclick = () => send({ t: 'config', mode: 'coop' });
+  root.querySelector('#mpModeHint').textContent = pvp
+    ? (r.players.length >= 3 ? '三方混战：蓝、红、绿三方各由一名玩家控制，各自镜头、互相争夺，最后存活的一方获胜。' : '1v1 对抗：两名玩家分别控制蓝方与红方，各自镜头、互相对战；凑满 3 人开局即自动变为三方混战。')
+    : '合作模式：所有人共同指挥蓝方打电脑红方，各自控制各自的镜头（可在战斗中勾选「跟随房主镜头」）。';
+  const mapSel = root.querySelector('#mpMap');
+  mapSel.value = r.mapId || MP.mapId;
+  mapSel.disabled = !MP.host;
+  mapSel.onchange = e => send({ t: 'config', mapId: e.target.value });
+  const canStart = MP.host && !r.started && (!pvp || r.players.length >= 2);
+  root.querySelector('#mpStart').disabled = !canStart;
   root.querySelector('#mpStart').textContent = r.started ? '战斗中…' : '开始联机战斗';
-  root.querySelector('#mpStart').onclick = () => send({ t: 'start', mapId: root.querySelector('#mpMap').value, seed: (Math.random() * 1e9) | 0 });
-  root.querySelector('#mpLeave').onclick = () => { closeWs(); MP.room = null; root.querySelector('#mpRoom').style.display = 'none'; };
+  root.querySelector('#mpStartHint').textContent = !MP.host ? '等待房主开局' : pvp && r.players.length < 2 ? '对战模式需至少 2 人加入' : `${r.players.length} 人已就绪`;
+  root.querySelector('#mpStart').onclick = () => send({ t: 'start', seed: (Math.random() * 1e9) | 0 });
+  root.querySelector('#mpLeave').onclick = () => { closeWs(); MP.room = null; lobby(); };
 }
 
 function closeWs() { try { MP.ws?.close(); } catch { } MP.ws = null; }
 
-function bar(text) {
+function bar() {
   let b = $('#mpBar'); if (!b) { b = el('div', '', ''); b.id = 'mpBar'; document.body.append(b); }
-  b.innerHTML = `联机房间 <b>${MP.code}</b> · <span>${text}</span> <button id="mpBarLeave">退出</button>`;
   b.classList.add('on');
-  b.querySelector('#mpBarLeave').onclick = () => { closeWs(); MP.active = false; b.classList.remove('on'); location.href = '/mp.html'; };
+  renderBarText();
 }
 
-async function onMsg(d, root) {
+function renderBarText(extra = '') {
+  const b = $('#mpBar'); if (!b || !MP.active) return;
+  const B = MP.tw?.game?.battle, col = TEAM_COLOR(MP.myTeam);
+  const counts = B ? [0, 1, 2].slice(0, MP.teamCount).map(t => `<span style="color:${TEAM_COLOR(t)}">${TEAM_NAME(t)[0]}${B.alive(t).length}</span>`).join(' ') : '';
+  b.innerHTML = `<span>房号 <b>${MP.code}</b></span><span class="mpCol"><i class="dot" style="background:${col}"></i>${MP.mode === 'coop' ? '合作蓝方' : '你控' + TEAM_NAME(MP.myTeam)}</span><span class="mpAlive">${counts}</span>${extra ? `<span>${esc(extra)}</span>` : ''}` +
+    `<button id="mpFocusOwn" title="把镜头拉回己方队伍上空">己方视角</button>` +
+    (MP.host ? `<button id="mpBackBtn" title="结束本局并返回准备大厅">回大厅</button>` : `<label><input type="checkbox" id="mpFollow"${MP.followCam ? ' checked' : ''}>跟随房主镜头</label>`) +
+    `<button id="mpBarLeave">退出</button>`;
+  b.querySelector('#mpFocusOwn').onclick = () => focusOwnTeam(true);
+  b.querySelector('#mpBackBtn') && (b.querySelector('#mpBackBtn').onclick = () => { if (MP.host) send({ t: 'back' }); });
+  b.querySelector('#mpFollow') && (b.querySelector('#mpFollow').onchange = e => { MP.followCam = e.target.checked; });
+  b.querySelector('#mpBarLeave').onclick = () => leaveMp();
+}
+
+function leaveMp() {
+  stopMatchTimers(); MP.active = false; MP.room = null; setMpAim(null);
+  try { MP.tw?.game?.clear?.(); MP.tw?.show('home'); } catch { }
+  closeWs(); location.href = '/mp.html';
+}
+
+function stopMatchTimers() {
+  clearInterval(MP.hostTimer); clearInterval(MP.hudTimer); clearTimeout(MP.overTimer);
+  MP.hostTimer = 0; MP.hudTimer = 0; MP.overTimer = 0;
+}
+
+async function onMsg(d, rootArg) {
+  const root = document.querySelector('#mpLobby') || rootArg;
   if (d.t === 'error') {
-    const map = { 'no-room': '房间不存在或已解散', full: '房间已满（最多 3 人）', started: '这局已经开始，无法中途加入' };
-    root.querySelector('#mpErr').textContent = map[d.code] || d.msg || '加入失败';
+    const map = { 'no-room': '房间不存在或已解散', full: '房间已满（最多 3 人）', started: '这局已经开始，无法中途加入', need2: '对战模式至少需要 2 名玩家加入' };
+    const msg = map[d.code] || d.msg || '操作失败';
+    MP.lastError = msg;
+    root?.querySelector('#mpErr') && (root.querySelector('#mpErr').textContent = msg);
+    const rr = $('#mpRoomErr'); if (rr) rr.textContent = msg;
+    MP.tw?.toast?.(msg, 'msg', 3200);
     return;
   }
   if (d.t === 'welcome') {
     MP.self = d.self; MP.seat = d.seat; MP.host = d.host; MP.room = d.room;
-    if (!MP.host) root.querySelector('#mpCreate').disabled = true;
     renderRoom(root); return;
   }
-  if (d.t === 'roster' || d.t === 'config') { MP.room = d.room; if (root) renderRoom(root); return; }
-  if (d.t === 'host-left') { MP.active = false; $('#mpBar')?.classList.remove('on'); lobby(); $('#mpErr').textContent = d.msg; return; }
-  if (d.t === 'start') { MP.room.started = true; await enterBattle(d.mapId, d.seed); return; }
-  if (d.t === 'state') { if (!MP.host) MP.snap = d.s; return; }
-  if (d.t === 'cam') { if (!MP.host && MP.demo?.orb) Object.assign(MP.demo.orb, d.c); return; }
+  if (d.t === 'roster' || d.t === 'config') { MP.room = d.room; if (!MP.active) renderRoom(root); return; }
+  if (d.t === 'host-left') {
+    stopMatchTimers(); MP.active = false; MP.room = null; $('#mpBar')?.classList.remove('on');
+    try { MP.tw?.game?.clear?.(); MP.tw?.show('home'); } catch { }
+    lobby(); $('#mpErr').textContent = d.msg || '房主已离开'; return;
+  }
+  if (d.t === 'lobby') {
+    // Host ended the current round and returned the room to preparation state.
+    stopMatchTimers(); MP.active = false; setMpAim(null); MP.resultShown = false;
+    try { MP.tw?.game?.clear?.(); MP.tw?.show('home'); $('#result')?.classList.remove('on'); } catch { }
+    $('#mpBar')?.classList.remove('on');
+    MP.room = d.room;
+    lobby(); renderRoom($('#mpLobby'));
+    return;
+  }
+  if (d.t === 'start') { MP.room = d.room; await enterBattle({ mapId: d.mapId, seed: d.seed, mode: d.mode, room: d.room }); return; }
+  if (d.t === 'state') { if (!MP.host) { MP.snap = d.s; MP.snapDirty = true; } return; }
   if (d.t === 'fx') { if (!MP.host) playFx(d.k, d.e); return; }
-  if (d.t === 'cmd') { if (MP.host) runCmd(d.cmd); return; }
-  if (d.t === 'over') { if (!MP.host) MP.tw?.toast(`联机结束 · ${d.winner === 0 ? '蓝方胜利' : d.winner === 1 ? '红方胜利' : '平局'}`, 'msg', 4000); }
+  if (d.t === 'cmd') { if (MP.host) execCmd({ team: d.team, from: d.from, cmd: d.cmd }); return; }
+  if (d.t === 'notice') {
+    if (d.text) MP.tw?.toast(d.text, 'msg', 2400);
+    return;
+  }
+  if (d.t === 'ping') { if (d.team === MP.myTeam || MP.mode === 'coop') MP.tw?.game?.ping?.(d.x, d.z, d.foe); return; }
+  if (d.t === 'peer-left') {
+    MP.room = d.room;
+    if (MP.host && MP.active && d.mode === 'pvp' && d.team != null) {
+      MP.tw?.game?.battle?.setTeamControl(d.team, false);
+    }
+    MP.tw?.toast(`玩家 ${d.name} 离线` + (d.mode === 'pvp' && MP.active ? `，${TEAM_NAME(d.team)}改由电脑托管` : ''), 'msg', 3200);
+    return;
+  }
+  if (d.t === 'over') {
+    if (!MP.host) {
+      const B = MP.tw?.game?.battle;
+      if (B) B.over = { winner: d.winner, reason: d.reason, t: B.t };
+      clearTimeout(MP.overTimer);
+      MP.overTimer = setTimeout(() => showResult({ winner: d.winner, reason: d.reason }), 1200);
+    }
+  }
 }
 
 const send = o => { if (MP.ws?.readyState === 1) MP.ws.send(JSON.stringify(o)); };
 
-async function enterBattle(mapId, seed) {
-  await waitFor(() => !!(window.tw?.game && window.tw?.renderer));
-  const tw = window.tw;
-  MP.mapId = mapId; MP.seed = seed;
-  document.querySelector('#mpLobby')?.classList.remove('on');
-  $('#panel')?.classList.remove('on');
-  tw.toast('正在载入联机战场…', 'load');
-  await tw.stopAr(); tw.setDemoMode(false); tw.setPaused(false);
-  const demo = await createDemo({ renderer: tw.renderer, base: tw.base, mapId });
-  MP.demo = demo;
-  tw.setAr(demo); demo.onFrame = tw.tick; tw.resize(); await demo.start();
-  const surface = await demo.finishScan();
-  const def = getMap(mapId);
-  tw.setSurface(surface, .062);
-  const G = tw.game;
-  G.world.scene.environment = demo.env; G.world.envReal = true;
-  const count = def.maxGround || 6, drones = def.drones ?? 2;
-  G.start({ seed, viewer: [0, 0], count, drones, human: 0, prep: 5, mode: 'annihilation' });
-  tw.show('fight'); tw.hudTactical(); tw.toast(null, 'load');
-  MP.active = true; MP.snap = null; MP.aliveSeen.clear();
-  bar(`${MP.host ? '房主' : '队员'} · ${def.nameZh} · ${MP.room?.players?.length || 1}/3 人`);
+function mpTankSize(def) {
+  if (def.mp3) return .078;
+  return Math.min(.07, Math.max(.056, .062 * Math.sqrt((def.tw * def.td * .72) / .788)));
+}
 
-  if (!MP.patched) {
-    MP.patched = true;
-    const origUpdate = G.update.bind(G);
-    G.update = function (dtReal) {
-      if (!MP.active) return origUpdate(dtReal);
-      if (!MP.host) applySnap();
-      const B = this.battle, step = B?.step;
-      if (!MP.host && B) B.step = () => { };
-      try { return origUpdate(dtReal); } finally { if (B) B.step = step; }
-    };
-    MP.origOnEvent = G.onEvent;
-    G.onEvent = (k, e) => {
-      MP.origOnEvent?.(k, e);
-      if (MP.host && MP.active && k !== 'start') {
-        const p = packFx(k, e); if (p) send({ t: 'fx', k, e: p });
-        if (k === 'over') send({ t: 'over', winner: e?.winner, reason: e?.reason });
+function focusOwnTeam(now = true) {
+  const o = MP.demo?.orb, B = MP.tw?.game?.battle; if (!o || !B) return;
+  const L = B.units.filter(u => u.alive && u.team === MP.myTeam && !u.air);
+  const c = L.length ? L.reduce((a, u) => [a[0] + u.x / L.length, a[1] + u.z / L.length], [0, 0]) : [0, 0];
+  const size = MP.tankSize || .078, mx = c[0] * size, mz = c[1] * size;
+  o.tx = mx; o.tz = mz; o.taz = Math.atan2(mz || .001, mx || .001); o.tel = .78;
+  o.td = Math.min(3.4, (getMap(MP.mapId).camD || 1.6) * .78);
+  o.idle = 0;
+  if (now) { o.x = o.tx; o.z = o.tz; o.az = o.taz; o.el = o.tel; o.d = o.td; }
+}
+
+async function enterBattle({ mapId, seed, mode, room }) {
+  if (MP.entering) return;
+  MP.entering = true;
+  try {
+    await waitFor(() => !!(window.tw?.game && window.tw?.renderer && window.tw.state));
+    const tw = window.tw;
+    stopMatchTimers();
+    document.querySelector('#mpLobby')?.classList.remove('on');
+    $('#panel')?.classList.remove('on'); $('#result')?.classList.remove('on');
+    tw.toast('正在载入联机战场…', 'load');
+    tw.setDemoMode(false); tw.setPaused(false);
+
+    // Reuse or adopt a virtual tabletop demo (avoid reloading prop textures between rounds)
+    if (!MP.demo || MP.demo !== tw.ar) {
+      if (tw.ar?.virtual && typeof tw.ar.loadMap === 'function') MP.demo = tw.ar;
+      else {
+        await tw.stopAr();
+        MP.demo = await createDemo({ renderer: tw.renderer, base: tw.base, mapId });
+        tw.setAr(MP.demo); MP.demo.onFrame = tw.tick; tw.resize(); await MP.demo.start();
       }
-    };
-  }
+    }
+    const demo = MP.demo, def = getMap(mapId);
+    MP.demo = demo; demo.drift = false; demo.onFrame = tw.tick;
+    const surface = await demo.loadMap(def.id);
+    demo.recenter();
 
-  if (MP.host) startHostLoop(); else bindGuestInput();
-  window.twMp = MP;
+    const players = room?.players || [];
+    const myP = players.find(p => p.name === MP.self);
+    const myTeam = mode === 'coop' ? 0 : (myP?.team ?? 0);
+    const teamCount = mode === 'pvp' ? Math.max(2, Math.min(3, players.length || 2)) : 2;
+    const humanTeams = mode === 'pvp' ? Array.from({ length: teamCount }, (_, t) => t) : [0];
+    const size = mpTankSize(def);
+    tw.setSurface(surface, size);
+    G_ENV(tw.game, demo);
+
+    const G = tw.game;
+    G.start({
+      seed, count: def.maxGround || 7, drones: def.drones ?? 2, viewer: [0, 0],
+      human: myTeam, humanTeams, teamCount, uidBase: 100000 + (Math.abs(seed | 0) % 1000) * 100,
+      mode: 'annihilation', prep: 5,
+      rules: { enemyMines: 0, timeLimit: mode === 'pvp' ? 300 : 0 },
+      spawnAnchors: def.spawns3 || null,
+    });
+    const B = G.battle;
+    B.human = myTeam; // local visual ring highlight (commander AI uses humanTeams/aiTeams instead)
+
+    MP.mapId = def.id; MP.seed = seed; MP.mode = mode; MP.myTeam = myTeam; MP.teamCount = teamCount; MP.tankSize = size;
+    MP.room = room; MP.active = true; MP.resultShown = false; MP.sentOver = false; MP.snapDirty = false;
+    MP.followCam = false; MP.selGroup = 'all'; MP.aimSkill = null; MP.maxAir = 0; MP.jetCache.clear(); G.sel.clear();
+    setMpAim(null);
+    tw.show('fight'); tw.hudTactical(); tw.toast(null, 'load');
+    bar(); syncLocalHud(); focusOwnTeam(true);
+
+    patchGameOnce(G);
+    if (MP.host) startHostLoop(); else MP.hostTimer = 0;
+    MP.hudTimer = setInterval(() => { if (MP.active) { syncLocalHud(); if (MP.active && MP.room && $('#mpBar')?.classList.contains('on')) updateBarCountsOnly(); } }, 150);
+    window.twMp = MP;
+  } catch (e) {
+    console.error('mp enterBattle failed', e);
+    MP.error = String(e?.message || e);
+  } finally { MP.entering = false; }
+}
+
+function G_ENV(G, demo) { G.world.scene.environment = demo.env; G.world.envReal = true; }
+let lastBarCounts = '';
+function updateBarCountsOnly() {
+  const b = $('#mpBar .mpAlive'); if (!b) return;
+  const B = MP.tw?.game?.battle; if (!B) return;
+  const s = [0, 1, 2].slice(0, MP.teamCount).map(t => `<span style="color:${TEAM_COLOR(t)}">${TEAM_NAME(t)[0]}${B.alive(t).length}</span>`).join(' ');
+  if (s !== lastBarCounts) { b.innerHTML = s; lastBarCounts = s; }
+}
+
+function patchGameOnce(G) {
+  if (MP.patched) return;
+  MP.patched = true;
+  const origUpdate = G.update.bind(G);
+  G.update = function (dtReal) {
+    if (!MP.active) return origUpdate(dtReal);
+    const B = this.battle;
+    if (B && !MP.host) {
+      if (MP.snapDirty) { MP.snapDirty = false; applySnap(); }
+      for (const s of B.shots) { s.x += (s.vx || 0) * dtReal; s.y += (s.vy || 0) * dtReal; s.z += (s.vz || 0) * dtReal; }
+    }
+    if (B && MP.followCam && !MP.host && MP.snap?.cam && MP.demo?.orb) Object.assign(MP.demo.orb, MP.snap.cam);
+    const step = B?.step;
+    if (!MP.host && B) B.step = () => { };
+    try { return origUpdate(dtReal); } finally { if (B) B.step = step; }
+  };
+  MP.origOnEvent = G.onEvent;
+  G.onEvent = (k, e) => {
+    if (!MP.active) return MP.origOnEvent?.(k, e);
+    if (k === 'over') { showResult(e); return; }
+    if (k === 'start') { MP.tw?.toast('开战！', 'msg', 1500); MP.tw?.hudTactical?.(); return; }
+    if (k === 'skill' && e?.team === MP.myTeam) {
+      MP.tw?.hudTactical?.();
+      const nm = BY_ID[e.id]?.name || e.id;
+      MP.tw?.toast(`${nm} 已生效`, 'skill-ok', 1600);
+      return;
+    }
+    if (k === 'command' || k === 'activation' || k === 'hqdown') return;
+    MP.origOnEvent?.(k, e);
+  };
 }
 
 function packFx(k, e) {
-  if (!e || !MP_FX.has(k) || k === 'kill') return null;
+  if (!e || !FX_OK.has(k)) return null;
   const o = {};
   for (const [key, v] of Object.entries(e)) {
     if (v == null) continue;
     if (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') o[key] = v;
-    else if (key === 'g') o.g = { big: !!v.big, id: v.id };
+    else if (key === 'g') o.g = { big: !!v.big };
     else if (v.id != null) o[key] = v.id;
     else if (key === 'missile') o.missile = 1;
   }
@@ -236,74 +417,366 @@ function playFx(k, e) {
   const byId = id => B.units.find(u => u.id === id) || { id };
   if ('u' in e && typeof e.u === 'number') e.u = byId(e.u);
   if ('by' in e && typeof e.by === 'number') e.by = byId(e.by);
-  if ('hq' in e && typeof e.hq === 'number') e.hq = B.hq?.find(h => h.id === e.hq) || { id: e.hq, team: 0 };
-  if ('jet' in e && typeof e.jet === 'number') e.jet = { id: e.jet };
+  if ('jet' in e && typeof e.jet === 'number') e.jet = B.jets.find(j => j.id === e.jet) || MP.jetCache.get(e.jet) || { id: e.jet, dx: 0, dz: 1, dy: 0 };
   try { G['on_' + k]?.(e); } catch { }
 }
+
+const numObj = o => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => typeof v === 'number'));
+const zoneSnap = arr => (arr || []).map(z => [+z.x.toFixed(2), +z.z.toFixed(2), +(z.r || 0).toFixed(2), +(z.t || 0).toFixed(1), z.team ?? 0, z.mul || 0]);
+
+function startHostLoop() {
+  clearInterval(MP.hostTimer);
+  const G = MP.tw.game, B = G.battle;
+  // Hook Battle.emit so every muzzle flash, impact and skill on the host is relayed to guests (Game.onEvent alone does not carry fire/impact).
+  const origEmit = B.emit;
+  B.emit = (k, e) => {
+    origEmit(k, e);
+    if (MP.host && MP.active && !MP.fxQuiet && MP.tw.game.battle === B) {
+      const p = packFx(k, e); if (p) send({ t: 'fx', k, e: p });
+    }
+  };
+  MP.hostTimer = setInterval(() => {
+    if (!MP.active) return;
+    const BB = G.battle; if (!BB) return;
+    const cam = MP.demo?.orb ? { taz: MP.demo.orb.taz, tel: MP.demo.orb.tel, td: MP.demo.orb.td, tx: MP.demo.orb.tx, tz: MP.demo.orb.tz } : null;
+    send({ t: 'state', s: {
+      t: +BB.t.toFixed(2), phase: BB.phase, prep: +(BB.prep || 0).toFixed(2),
+      over: BB.over ? { winner: BB.over.winner, reason: BB.over.reason, t: BB.over.t } : null,
+      c: BB.charges.map(numObj), st: BB.stance, ac: BB.activation, ag: BB.activeGroup, ai: [...BB.aiTeams],
+      z: { smoke: zoneSnap(BB.zones?.smoke), jam: zoneSnap(BB.zones?.jam), recon: zoneSnap(BB.zones?.recon), mines: (BB.zones?.mines || []).map(m => [+m.x.toFixed(2), +m.z.toFixed(2), m.team]) },
+      u: BB.units.map(u => [u.id, +u.x.toFixed(3), +u.y.toFixed(3), +u.z.toFixed(3),
+        +u.a.toFixed(3), +(u.tur || 0).toFixed(3), +(u.gp || 0).toFixed(3), +u.hp.toFixed(2),
+        u.alive ? 1 : 0, +(u.v || 0).toFixed(3), +(u.roll || 0).toFixed(3), +(u.pitch || 0).toFixed(3), u.air ? 1 : 0, u.type, u.team]),
+      j: BB.jets.map(j => [j.id, j.team, +j.x.toFixed(2), +j.y.toFixed(2), +j.z.toFixed(2), +j.dx.toFixed(3), +j.dz.toFixed(3), +(j.bank || 0).toFixed(3), +(j.pitch || 0).toFixed(3), +(j.hp || 0).toFixed(1)]),
+      sh: BB.shots.slice(0, 60).map(s => [Math.max(0, SH_KINDS.indexOf(s.kind)), s.mg ? 1 : 0, s.big ? 1 : 0, +s.x.toFixed(3), +s.y.toFixed(3), +s.z.toFixed(3), +(s.vx || 0).toFixed(3), +(s.vy || 0).toFixed(3), +(s.vz || 0).toFixed(3)]),
+      cam,
+    } });
+    if (BB.over && !MP.sentOver) { MP.sentOver = true; send({ t: 'over', winner: BB.over.winner, reason: BB.over.reason, overT: BB.over.t }); }
+  }, 100);
+}
+
 function applySnap() {
   const s = MP.snap, G = MP.tw?.game, B = G?.battle; if (!s || !B) return;
+  const byId = new Map(B.units.map(u => [u.id, u]));
   for (const a of s.u) {
-    const u = B.units.find(v => v.id === a[0]); if (!u) continue;
+    let u = byId.get(a[0]);
+    if (!u) {
+      u = B.add(a[13], a[14], a[1], a[3], a[4]); u.id = a[0];
+      G.addUnit(u, 0); byId.set(u.id, u);
+    }
     const wasAlive = u.alive;
     [u.x, u.y, u.z, u.a, u.tur, u.gp, u.hp] = a.slice(1, 8);
     u.alive = !!a[8]; u.v = a[9]; u.roll = a[10]; u.pitch = a[11]; u.air = !!a[12];
-    if (wasAlive && !u.alive && G.vis.has(u.id)) { G.on_kill({ u, dx: 0, dz: 0, dmg: 0 }); MP.aliveSeen.delete(u.id); }
+    if (wasAlive && !u.alive && G.vis.has(u.id)) G.on_kill({ u, dx: 0, dz: 0, dmg: 0 });
   }
-  if (s.c && B.charges) B.charges[0] = { ...(B.charges[0] || {}), ...s.c };
-  if (s.sel) G.sel = new Set(s.sel);
+  if (Array.isArray(s.c)) for (let t = 0; t < s.c.length && B.charges[t]; t++) Object.assign(B.charges[t], s.c[t] || {});
+  if (s.st) B.stance = s.st.slice();
+  if (s.ac) B.activation = s.ac.slice();
+  if (s.ag) B.activeGroup = s.ag.slice();
+  if (Array.isArray(s.ai)) { B.aiTeams = new Set(s.ai); B.humanTeams = new Set(Array.from({ length: MP.teamCount }, (_, t) => t).filter(t => !B.aiTeams.has(t))); }
+  const zmap = a => (a || []).map(r => ({ x: r[0], z: r[1], r: r[2], t: r[3], team: r[4], mul: r[5] || 1.18 }));
+  B.zones = { smoke: zmap(s.z?.smoke), jam: zmap(s.z?.jam), recon: zmap(s.z?.recon), mines: (s.z?.mines || []).map(r => ({ x: r[0], z: r[1], team: r[2], t: 60, armed: 0 })) };
+  // Jets: keep exact array membership so Game.jet() cleans up destroyed aircraft, and create visuals for new ones
+  const oldJets = new Map(B.jets.map(j => [j.id, j])), newJets = [];
+  for (const r of s.j || []) {
+    let j = oldJets.get(r[0]) || { id: r[0], size: JET.size };
+    Object.assign(j, { team: r[1], x: r[2], y: r[3], z: r[4], dx: r[5], dz: r[6], bank: r[7], pitch: r[8], hp: r[9], alive: true });
+    MP.jetCache.set(j.id, j); newJets.push(j);
+  }
+  B.jets = newJets;
+  for (const j of newJets) if (!G.jets.has(j.id)) { try { G.on_jet({ jet: j }); } catch { } }
+  // Projectiles: recreate compact objects and extrapolate locally at frame rate between snapshots
+  B.shots = (s.sh || []).map(r => ({ kind: SH_KINDS[r[0]] || 'shell', mg: !!r[1], big: !!r[2], x: r[3], y: r[4], z: r[5], vx: r[6], vy: r[7], vz: r[8] }));
   if (s.t != null) B.t = s.t;
   if (s.phase) B.phase = s.phase;
+  if (s.prep != null) B.prep = s.prep;
   if (s.over) B.over = { ...(B.over || {}), ...s.over };
-  MP.tw.hudTactical?.();
-}
-function startHostLoop() {
-  const snap = () => {
-    if (!MP.active) return;
-    const G = MP.tw.game, B = G?.battle;
-    if (B) send({ t: 'state', s: {
-      t: +B.t.toFixed(2), phase: B.phase,
-      over: B.over ? { winner: B.over.winner, reason: B.over.reason, t: B.over.t } : null,
-      c: B.charges?.[0] ? Object.fromEntries(Object.entries(B.charges[0]).filter(([, v]) => typeof v === 'number')) : null,
-      sel: [...G.sel],
-      u: B.units.map(u => [u.id, +u.x.toFixed(3), +u.y.toFixed(3), +u.z.toFixed(3),
-        +u.a.toFixed(3), +(u.tur || 0).toFixed(3), +(u.gp || 0).toFixed(3), +u.hp.toFixed(2),
-        u.alive ? 1 : 0, +(u.v || 0).toFixed(3), +(u.roll || 0).toFixed(3), +(u.pitch || 0).toFixed(3), u.air ? 1 : 0]),
-    } });
-    const o = MP.demo?.orb; if (o) send({ t: 'cam', c: { taz: o.taz, tel: o.tel, td: o.td, tx: o.tx, tz: o.tz } });
-  };
-  MP.hostTimer = setInterval(snap, 100);
-}
-const CMD_BTNS = new Set(['#strike', '#all', '#grpAll', '#grpA', '#grpB', '#actMode', '#stAssault', '#stHold', '#stSpread', '#stWatch', '#ucHold', '#ucDisperse', '#ucCancel', '#pause', '#resume']);
-function bindGuestInput() {
-  const cv = MP.tw.renderer.domElement;
-  cv.addEventListener('pointerup', e => {
-    if (!MP.active) return;
-    const r = cv.getBoundingClientRect();
-    send({ t: 'cmd', cmd: { k: 'tap', x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height } });
-  }, true);
-  cv.addEventListener('wheel', e => { if (MP.active) send({ t: 'cmd', cmd: { k: 'zoom', d: Math.exp(e.deltaY * .0012) } }); }, { capture: true, passive: false });
-  document.addEventListener('click', e => {
-    if (!MP.active) return;
-    const b = e.target?.closest?.('button'); if (!b) return;
-    const id = '#' + b.id;
-    if (CMD_BTNS.has(id)) { send({ t: 'cmd', cmd: { k: 'btn', id } }); }
-  }, true);
-}
-function runCmd(cmd) {
-  if (!cmd || !MP.active) return;
-  const tw = MP.tw, W = innerWidth, H = innerHeight;
-  if (cmd.k === 'tap') tw.tap(cmd.x * W, cmd.y * H);
-  else if (cmd.k === 'zoom') MP.demo?.zoom(cmd.d);
-  else if (cmd.k === 'btn') $(cmd.id)?.click();
 }
 
+// ---------- Local HUD for arbitrary controlled faction (main.js HUD defaults to team 0) ----------
+function myCharges(B) { return B?.charges?.[MP.myTeam] || {}; }
+function myUnits() { return MP.tw?.game?.battle?.units.filter(u => u.alive && u.team === MP.myTeam) || []; }
+function selectedOwnIds() {
+  const G = MP.tw?.game, B = G?.battle; if (!G || !B) return [];
+  return [...G.sel].filter(id => B.units.some(u => u.id === id && u.alive && u.team === MP.myTeam));
+}
+
+function syncLocalHud() {
+  const tw = MP.tw, G = tw?.game, B = G?.battle; if (!B || !MP.active) return;
+  tw.hudTactical?.();
+  const C = myCharges(B), prep = B.phase === 'prep', t = MP.myTeam;
+  for (const s of SKILLS) {
+    const b = s.id === 'airstrike' ? $('#strike') : $('#sk_' + s.id); if (!b) continue;
+    const left = C[s.id] || 0;
+    b.disabled = left <= 0 || (prep && s.id !== 'mine');
+    b.classList.toggle('cooling', left <= 0);
+    b.classList.toggle('live', MP.aimSkill === s.id);
+    const badge = b.querySelector('.cost');
+    if (badge) { const txt = '×' + left; if (badge.textContent !== txt) badge.textContent = txt; badge.classList.toggle('zero', left <= 0); }
+    if (s.id === 'airstrike') {
+      const pb = b.querySelector('b'), maxA = MP.maxAir || (MP.maxAir = Math.max(2, C.airstrike || 2));
+      if (pb && pb.children.length !== maxA) pb.innerHTML = '<i></i>'.repeat(maxA);
+      b.querySelectorAll('b i').forEach((e, i) => e.classList.toggle('off', i >= left));
+      const sb = $('#strikeCost'); if (sb) { sb.textContent = '×' + left; sb.classList.toggle('zero', left <= 0); }
+    }
+  }
+  const alt = B.activation[t] === 'alternate';
+  $('#actMode')?.classList.toggle('on', alt);
+  if ($('#actMode')) $('#actMode').textContent = alt ? `交替 · ${B.activeGroup[t] ? 'B' : 'A'} 组` : '交替跃进';
+  $('#grpAll')?.classList.toggle('on', MP.selGroup === 'all'); $('#grpA')?.classList.toggle('on', MP.selGroup === 0); $('#grpB')?.classList.toggle('on', MP.selGroup === 1);
+  const st = B.stance[t];
+  for (const [id, k] of [['#stAssault', 'assault'], ['#stHold', 'hold'], ['#stSpread', 'spread'], ['#stWatch', 'overwatch']]) $(id)?.classList.toggle('on', st === k);
+
+  const sel = selectedOwnIds(), card = $('#unitCard');
+  if (card) {
+    const u = sel.length === 1 ? B.units.find(q => q.id === sel[0] && q.alive && q.team === t) : null;
+    if (u) {
+      card.classList.add('on'); $('#ucName').textContent = u.type + (u.group ? ' · B' : ' · A');
+      $('#ucHp').style.width = Math.max(0, u.hp / u.max * 100) + '%'; $('#ucHpN').textContent = Math.ceil(u.hp);
+      $('#ucHold')?.classList.toggle('on', u.order?.kind === 'hold');
+    } else card.classList.remove('on');
+  }
+  // Top unit pips: left = own faction, right = all hostile factions combined
+  const B2 = B;
+  const makePips = (elPip, teams) => {
+    if (!elPip) return;
+    const list = B2.units.filter(u => teams.includes(u.team)).sort((a, b) => (b.alive - a.alive) || (a.air - b.air)).slice(0, 18);
+    elPip.replaceChildren(...list.map(u => { const e = document.createElement('i'); e.className = (u.air ? 'air ' : '') + (u.alive ? '' : 'off'); if (u.alive) e.style.setProperty('background', TEAM_COLOR(u.team), 'important'); return e; }));
+  };
+  makePips($('#mine'), [t]);
+  makePips($('#foe'), Array.from({ length: MP.teamCount }, (_, i) => i).filter(i => i !== t));
+  $('#mine') && ($('#mine').style.outlineColor = TEAM_COLOR(t));
+  const mb = $('#modeBadge'); if (mb) mb.textContent = MP.mode === 'coop' ? '联机合作 · 蓝方' : `联机对抗 · 你控${TEAM_NAME(t)}`;
+}
+
+// ---------- Local camera, selection & semantic orders (no screen-coordinate forwarding) ----------
+function setMpAim(id) {
+  MP.aimSkill = id || null; MP.aim0 = null;
+  const G = MP.tw?.game; G?.setAim(null);
+  for (const s of SKILLS) {
+    const b = s.id === 'airstrike' ? $('#strike') : $('#sk_' + s.id);
+    b?.classList.toggle('live', s.id === MP.aimSkill);
+  }
+  if (!id) MP.tw?.toast(null, 'aim');
+  else {
+    const kind = BY_ID[id]?.aim, hint = kind === 'line' ? '按住桌面划出轰炸航线后松开（右键取消）' : kind === 'enemy' ? '点击一名敌方单位进行精确打击' : kind === 'ally' ? '点击一名己方单位进行抢修' : '点击桌面选择技能落点';
+    MP.tw?.toast(`${BY_ID[id]?.name}：${hint}`, 'aim');
+  }
+}
+
+function computeLineAim(q0, q1) {
+  const G = MP.tw.game;
+  let dx = q1[0] - q0[0], dz = q1[1] - q0[1]; const l = Math.hypot(dx, dz);
+  if (l < .5) { const f = new MP.tw.THREE.Vector3(0, 0, -1).applyQuaternion(G.cam.quaternion), m = Math.hypot(f.x, f.z) || 1; dx = f.x / m; dz = f.z / m; return { x: q0[0], z: q0[1], dx, dz }; }
+  return { x: (q0[0] + q1[0]) / 2, z: (q0[1] + q1[1]) / 2, dx: dx / l, dz: dz / l };
+}
+
+function localPickSkill(id) {
+  const B = MP.tw?.game?.battle; if (!B || B.over || !MP.active) return;
+  if (MP.aimSkill === id) { setMpAim(null); return; }
+  if (B.phase === 'prep' && id !== 'mine') { MP.tw.toast('战前准备阶段只能预置雷场，其他技能请等倒计时结束', 'msg', 2000); return; }
+  if ((myCharges(B)[id] || 0) <= 0) { MP.tw.toast('该技能次数已用完', 'msg', 1800); return; }
+  setMpAim(id);
+}
+
+function localTap(x, y) {
+  const tw = MP.tw, G = tw.game, B = G.battle; if (!B || B.over || !MP.active) return;
+  const W = innerWidth, H = innerHeight, t = MP.myTeam;
+  if (MP.aimSkill) {
+    const kind = BY_ID[MP.aimSkill]?.aim, id = MP.aimSkill;
+    if (kind === 'point') { const q = G.pickTable(x / W, y / H); if (q) issueCmd({ k: 'skill', id, x: q[0], z: q[1], dx: 1, dz: 0 }); else tw.toast('请点击桌面区域', 'msg', 1400); setMpAim(null); return; }
+    if (kind === 'enemy' || kind === 'ally') {
+      const want = kind === 'enemy' ? u => u.team !== t : u => u.team === t;
+      let best = null, bd = 48;
+      for (const u of B.units) if (u.alive && want(u)) { const s = G.screen(u, W, H); if (s) { const d = Math.hypot(s[0] - x, s[1] - y); if (d < bd) { bd = d; best = u; } } }
+      if (best) issueCmd({ k: 'skill', id, targetId: best.id }); else tw.toast(kind === 'enemy' ? '请点击敌方单位' : '请点击己方单位', 'msg', 1500);
+      setMpAim(null); return;
+    }
+    setMpAim(null); return;
+  }
+  let mine = null, md = 34;
+  for (const u of B.units) if (u.alive && u.team === t) { const s = G.screen(u, W, H); if (s) { const d = Math.hypot(s[0] - x, s[1] - y); if (d < md) { md = d; mine = u; } } }
+  const sel = selectedOwnIds();
+  let foe = null, fd = 36;
+  if (sel.length) for (const u of B.units) if (u.alive && u.team !== t) { const s = G.screen(u, W, H); if (s) { const d = Math.hypot(s[0] - x, s[1] - y); if (d < fd) { fd = d; foe = u; } } }
+  const now = performance.now();
+  if (foe && !mine) {
+    if (B.phase === 'prep') { tw.toast('战前准备中，倒计时结束后下达攻击命令', 'msg', 1700); return; }
+    issueCmd({ k: 'attack', ids: sel, targetId: foe.id }); G.ping?.(foe.x, foe.z, 1);
+    tw.toast(sel.length === 1 ? '集火该目标' : '全队攻击该目标', 'msg', 1400); return;
+  }
+  if (mine) {
+    if (MP.lastTap.u === mine.id && now - MP.lastTap.t < 420) { G.sel.clear(); for (const u of myUnits()) if (u.type === mine.type && (MP.selGroup === 'all' || u.group === MP.selGroup)) G.sel.add(u.id); }
+    else if (G.sel.size === 1 && G.sel.has(mine.id)) G.sel.clear();
+    else { G.sel.clear(); G.sel.add(mine.id); }
+    MP.lastTap = { u: mine.id, t: now }; syncLocalHud(); return;
+  }
+  if (!sel.length) return;
+  if (B.phase === 'prep') { tw.toast('战前准备中，倒计时结束后下达机动命令', 'msg', 1700); return; }
+  const q = G.pickTable(x / W, y / H);
+  if (q) { issueCmd({ k: 'move', ids: sel, x: q[0], z: q[1], formation: B.stance[t] === 'spread' ? 'spread' : 'wedged' }); G.ping?.(q[0], q[1], 0); }
+}
+
+function issueCmd(cmd) {
+  if (!MP.active) return;
+  if (MP.host) return execCmd({ team: MP.myTeam, from: MP.self, cmd });
+  send({ t: 'cmd', cmd });
+}
+
+// Runs ONLY on the authoritative host. `team` comes from server-authenticated member assignment (or host's own myTeam).
+function execCmd({ team, from, cmd }) {
+  const G = MP.tw?.game, B = G?.battle;
+  if (!MP.active || !MP.host || !B || !cmd || typeof team !== 'number' || team < 0 || team >= MP.teamCount) return false;
+  const ownIds = ids => Array.isArray(ids) ? [...new Set(ids.slice(0, 64))].filter(id => B.units.some(u => u.id === id && u.alive && u.team === team)) : [];
+  const f = B.f, minX = f.x0 + .5, maxX = f.x0 + f.nx * f.cell - .5, minZ = f.z0 + .5, maxZ = f.z0 + f.nz * f.cell - .5;
+  const cl = (v, a, b) => Number.isFinite(+v) ? Math.max(a, Math.min(b, +v)) : (a + b) / 2;
+
+  if (cmd.k === 'move') {
+    if (B.over || B.phase === 'prep') return false;
+    const ids = ownIds(cmd.ids); if (!ids.length) return false;
+    const x = cl(cmd.x, minX, maxX), z = cl(cmd.z, minZ, maxZ), form = ['spread', 'line', 'column', 'wedged'].includes(cmd.formation) ? cmd.formation : 'wedged';
+    return B.orderMove(ids, x, z, form);
+  }
+  if (cmd.k === 'attack') {
+    if (B.over || B.phase === 'prep') return false;
+    const ids = ownIds(cmd.ids); if (!ids.length) return false;
+    const target = B.units.find(u => u.id === cmd.targetId && u.alive && u.team !== team); if (!target) return false;
+    if (ids.length === 1) B.orderFocus(ids, target); else B.orderAttack(ids, target);
+    send({ t: 'ping', team, x: target.x, z: target.z, foe: 1 });
+    return true;
+  }
+  if (cmd.k === 'hold') { const ids = ownIds(cmd.ids); if (ids.length) B.orderHold(ids); return true; }
+  if (cmd.k === 'disperse') { const ids = ownIds(cmd.ids); if (ids.length) B.orderDisperse(ids); return true; }
+  if (cmd.k === 'cancel') { const ids = ownIds(cmd.ids); if (ids.length) B.cancelOrder(ids); return true; }
+  if (cmd.k === 'stance' && STANCES.has(cmd.stance)) { B.setStance(team, cmd.stance, cmd.group === 0 || cmd.group === 1 ? cmd.group : null); return true; }
+  if (cmd.k === 'activation') { B.setActivation(team, cmd.mode === 'alternate' ? 'alternate' : 'simultaneous', cmd.mode === 'alternate' ? (cmd.group === 1 ? 1 : 0) : undefined); return true; }
+  if (cmd.k === 'skill') {
+    if (B.over || !BY_ID[cmd.id]) return false;
+    if (B.phase === 'prep' && cmd.id !== 'mine') return false;
+    if ((B.charges[team]?.[cmd.id] || 0) <= 0) { send({ t: 'notice', team, text: `${BY_ID[cmd.id].name} 次数已用完` }); return false; }
+    const kind = BY_ID[cmd.id].aim; let aim = {};
+    if (kind === 'enemy' || kind === 'ally') {
+      const u = B.units.find(q => q.id === cmd.targetId && q.alive && (kind === 'enemy' ? q.team !== team : q.team === team));
+      if (!u) { send({ t: 'notice', team, text: `${BY_ID[cmd.id].name} 未找到有效目标` }); return false; }
+      aim = { target: u };
+    } else aim = { x: cl(cmd.x, minX, maxX), z: cl(cmd.z, minZ, maxZ), dx: Number.isFinite(+cmd.dx) ? +cmd.dx : 1, dz: Number.isFinite(+cmd.dz) ? +cmd.dz : 0 };
+    const r = B.useSkill(team, cmd.id, aim);
+    if (!r.ok) send({ t: 'notice', team, text: `${BY_ID[cmd.id].name} 未释放：${r.reason || '条件不满足'}` });
+    return !!r.ok;
+  }
+  return false;
+}
+
+// ---------- Input interception while MP match is active (main.js listeners are bypassed in capture phase) ----------
+function isOwnUi(node) { return !!node?.closest?.('#mpLobby, #mpBar'); }
+function isBlockingUi(node) { return !!node?.closest?.('button, #mpBar, #mpLobby, #sheet, #panel, #result, #unitCard, #skillbar, .skills, .cmdbar'); }
+
+function handleHudButton(b) {
+  const id = '#' + b.id, G = MP.tw.game, B = G?.battle, t = MP.myTeam;
+  if (!B || isOwnUi(b)) return;
+  if (b.id === 'all') {
+    const L = myUnits().filter(u => MP.selGroup === 'all' || u.group === MP.selGroup);
+    if (G.sel.size >= L.length && L.length && L.every(u => G.sel.has(u.id))) G.sel.clear(); else for (const u of L) G.sel.add(u.id);
+    syncLocalHud(); return;
+  }
+  if (id === '#grpAll') { MP.selGroup = 'all'; syncLocalHud(); return; }
+  if (id === '#grpA') { MP.selGroup = 0; syncLocalHud(); return; }
+  if (id === '#grpB') { MP.selGroup = 1; syncLocalHud(); return; }
+  if (id === '#strike') { localPickSkill('airstrike'); return; }
+  if (b.classList.contains('sk') && b.id.startsWith('sk_')) { localPickSkill(b.id.slice(3)); return; }
+  if (id === '#actMode') { issueCmd({ k: 'activation', mode: B.activation[t] === 'alternate' ? 'simultaneous' : 'alternate', group: 0 }); return; }
+  const stMap = { stAssault: 'assault', stHold: 'hold', stSpread: 'spread', stWatch: 'overwatch' };
+  if (stMap[b.id]) { issueCmd({ k: 'stance', stance: stMap[b.id], group: MP.selGroup }); return; }
+  const sel = selectedOwnIds();
+  if (id === '#ucHold' && sel.length) { issueCmd({ k: 'hold', ids: sel }); return; }
+  if (id === '#ucDisperse' && sel.length) { issueCmd({ k: 'disperse', ids: sel }); return; }
+  if (id === '#ucCancel' && sel.length) { issueCmd({ k: 'cancel', ids: sel }); return; }
+  if (id === '#pause') { $('#sheet')?.classList.add('on'); return; }
+  if (id === '#resume' || id === '#restart' || id === '#rescan' || b.closest('#sheet .shade')) { $('#sheet')?.classList.remove('on'); return; }
+  if (id === '#leave' || id === '#home') { leaveMp(); return; }
+  if (id === '#again') { if (MP.host) send({ t: 'back' }); else MP.tw.toast('请等房主返回大厅后可再开一局，或点「退出」', 'msg', 3000); return; }
+  if (id === '#setupBtn' || id === '#resultSetup') { if (MP.host) send({ t: 'back' }); return; }
+}
+
+function bindMpInput() {
+  if (MP.inputBound) return; MP.inputBound = true;
+  const cv = MP.tw.renderer.domElement;
+  window.addEventListener('contextmenu', e => { if (MP.active) e.preventDefault(); }, true);
+  window.addEventListener('pointerdown', e => {
+    if (!MP.active || e.target !== cv && isBlockingUi(e.target)) return;
+    e.stopImmediatePropagation();
+    const isMouse = e.pointerType === 'mouse';
+    if (isMouse && e.button === 2) { if (MP.aimSkill) setMpAim(null); return; }
+    if (isMouse && e.button !== 0) return;
+    try { cv.setPointerCapture?.(e.pointerId); } catch { }
+    MP.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: performance.now() });
+    if (MP.pointers.size === 2) { MP.ptrMode = 'pinch'; const [a, b] = [...MP.pointers.values()]; MP.pinch = Math.hypot(a.x - b.x, a.y - b.y); return; }
+    MP.ptrMode = MP.aimSkill && BY_ID[MP.aimSkill]?.aim === 'line' ? 'aim' : null;
+    if (MP.ptrMode === 'aim') { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight); MP.aim0 = q || null; }
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!MP.active || (!MP.pointers.has(e.pointerId) && (e.target !== cv && isBlockingUi(e.target)))) return;
+    e.stopImmediatePropagation();
+    const p = MP.pointers.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+    const far = Math.hypot(p.x - p.x0, p.y - p.y0) > 11, o = MP.demo?.orb;
+    if (!o) return;
+    if (MP.pointers.size === 2 || MP.ptrMode === 'pinch') { if (MP.pointers.size !== 2) return; const [a, b] = [...MP.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (MP.pinch) MP.demo.zoom(MP.pinch / Math.max(1, d)); MP.pinch = d; MP.demo.pan(dx / innerWidth / 2, dy / innerHeight / 2); MP.ptrMode = 'pinch'; return; }
+    if (MP.ptrMode === 'aim' && MP.aim0) { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight); if (q) MP.tw.game.setAim(computeLineAim(MP.aim0, q)); return; }
+    if (!far) return;
+    MP.ptrMode = 'orbit'; MP.demo.turn(dx / innerWidth, dy / innerHeight);
+  }, true);
+  const up = e => {
+    if (!MP.active || !MP.pointers.has(e.pointerId)) return;
+    e.stopImmediatePropagation();
+    const p = MP.pointers.get(e.pointerId); MP.pointers.delete(e.pointerId);
+    if (MP.ptrMode === 'pinch') { if (!MP.pointers.size) MP.ptrMode = null; return; }
+    if (MP.ptrMode === 'aim') {
+      if (e.type === 'pointerup' && MP.aim0) { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight) || MP.aim0; const aim = computeLineAim(MP.aim0, q); issueCmd({ k: 'skill', id: MP.aimSkill, ...aim }); }
+      setMpAim(null); MP.ptrMode = null; return;
+    }
+    if (!MP.ptrMode && e.type === 'pointerup') localTap(e.clientX, e.clientY);
+    MP.ptrMode = null;
+  };
+  window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+  window.addEventListener('wheel', e => {
+    if (!MP.active || e.target !== cv && isBlockingUi(e.target)) return;
+    e.preventDefault(); e.stopImmediatePropagation(); MP.demo?.zoom(Math.exp(e.deltaY * .0012));
+  }, { capture: true, passive: false });
+  document.addEventListener('click', e => {
+    if (!MP.active && !MP.resultShown) return;
+    const b = e.target?.closest?.('button'); if (!b || isOwnUi(b)) return;
+    e.preventDefault(); e.stopImmediatePropagation(); handleHudButton(b);
+  }, true);
+}
+
+function showResult(e) {
+  if (!MP.active || MP.resultShown) return;
+  MP.resultShown = true; setMpAim(null);
+  const tw = MP.tw, B = tw.game.battle, winner = e?.winner ?? B?.over?.winner ?? -1;
+  const winMe = winner === MP.myTeam, col = winner >= 0 ? TEAM_COLOR(winner) : '#ffd166';
+  $('#lvResult')?.classList.remove('on');
+  for (const id of ['#lvNext', '#lvRetry', '#lvToList', '#resultSetup']) { const elB = $(id); if (elB) elB.hidden = true; }
+  const h2 = $('#result h2'), p = $('#result p'), again = $('#again'), home = $('#home'), res = $('#result');
+  if (h2) h2.textContent = winner === -1 ? '平局' : winMe || (MP.mode === 'coop' && winner === 0) ? '胜利' : MP.mode === 'coop' ? '失败' : `败北 · ${TEAM_NAME(winner)}胜`;
+  if (res) res.dataset.win = (winMe || (MP.mode === 'coop' && winner === 0)) ? '0' : '1';
+  if (h2) h2.style.color = winMe || (MP.mode === 'coop' && winner === 0) ? col : '';
+  const summary = [0, 1, 2].slice(0, MP.teamCount).map(t => `${TEAM_NAME(t)}剩 ${B?.alive(t).length ?? 0} 辆`).join(' · ');
+  if (p) p.textContent = `${summary}` + (MP.host ? ' · 可返回大厅换图或重开' : ' · 房主返回大厅后自动回到准备界面');
+  if (again) { again.hidden = !MP.host; again.textContent = '返回房间大厅'; }
+  if (home) { home.hidden = false; home.textContent = '退出联机'; }
+  tw.show('over');
+}
+
+// ---------- Boot ----------
 (async () => {
   try {
-    await waitFor(() => window.tw?.game);
+    await waitFor(() => window.tw?.game && window.tw.state === 'home', 60000);
     window.tw.mp = { openLobby: lobby, get state() { return MP; } };
-    $('#play').textContent = '联机对战 · 创建 / 加入房间';
-    $('#play').hidden = false;
-    if (new URLSearchParams(location.search).get('code')) lobby();
+    const play = $('#play');
+    if (play) { play.textContent = '联机对战 · 创建 / 加入房间'; play.hidden = false; play.onclick = e => { e?.stopImmediatePropagation?.(); lobby(); }; }
+    bindMpInput();
+    lobby();
     window.twMpReady = true;
   } catch (e) { console.error('mp init', e); }
 })();

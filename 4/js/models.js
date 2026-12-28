@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 
 const bytes = s => { const b = atob(s), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer; };
-export const TEAM = [{ tint: [2.05, 1.86, 1.42], glow: [.12, .62, 1.0], ui: '#5bb8ff' }, { tint: [1.02, 1.08, 1.2], glow: [1.0, .12, .04], ui: '#ff5a45' }];
+export const TEAM = [{ tint: [2.05, 1.86, 1.42], glow: [.12, .62, 1.0], ui: '#5bb8ff' }, { tint: [1.02, 1.08, 1.2], glow: [1.0, .12, .04], ui: '#ff5a45' }, { tint: [1.32, 2.2, 1.22], glow: [.18, 1.0, .3], ui: '#46d27c' }];
 
 /** once a picture is a texture its source goes: Safari keeps a second unpacked copy of it otherwise */
 export const letGo = (t) => { const i = t.image; t.onUpdate = null; t.source.data = { width: i.width, height: i.height }; i.close?.(); if (i.getContext) i.width = i.height = 1; };

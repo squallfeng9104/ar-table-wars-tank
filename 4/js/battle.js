@@ -84,33 +84,44 @@ const costOf = a => a.reduce((s, t) => s + TYPES[t].cost, 0);
 
 let UID = 0;
 export class Battle {
-  constructor(field, { seed = 1, count = TANKS, drones = 2, viewer = null, human = 0, emit = () => { }, strikes = 2, army = null, hp = [1, 1], mode = 'annihilation', prep = 5, rules = null } = {}) {
+  constructor(field, { seed = 1, count = TANKS, drones = 2, viewer = null, human = 0, emit = () => { }, strikes = 2, army = null, hp = [1, 1], mode = 'annihilation', prep = 5, rules = null, teamCount = 2, humanTeams = null, uidBase = null, spawnAnchors = null } = {}) {
+    if (uidBase != null) UID = uidBase;
+    this.teamCount = Math.max(2, Math.min(3, teamCount | 0));
+    this.explicitHumans = Array.isArray(humanTeams);
+    this.humanTeams = new Set(this.explicitHumans ? humanTeams : (human >= 0 ? [human] : []));
+    this.aiTeams = new Set(Array.from({ length: this.teamCount }, (_, t) => t).filter(t => !this.humanTeams.has(t)));
     this.f = field; this.rand = rng(seed); this.emit = emit; this.human = human; this.t = 0; this.over = null;
     this.rules = rules || {}; this.fightStart = Math.max(0, prep);
     this.units = []; this.shots = []; this.jets = []; this.beams = []; this.queue = [];
-    this.nextStrike = [14 + this.rand() * 10, 14 + this.rand() * 10];
+    const TC = this.teamCount;
+    this.nextStrike = Array.from({ length: TC }, () => 14 + this.rand() * 10);
     this.crowd = new Float32Array(field.nx * field.nz);
     // --- tactical command state ---
-    this.charges = [freshCharges(), freshCharges()];
-    this.charges[0].airstrike = this.charges[1].airstrike = strikes;
+    this.charges = Array.from({ length: TC }, () => freshCharges());
+    for (let t = 0; t < TC; t++) this.charges[t].airstrike = strikes;
     if (this.rules.playerCharges) Object.assign(this.charges[0], this.rules.playerCharges);
-    if (this.rules.enemyCharges) Object.assign(this.charges[1], this.rules.enemyCharges);
-    for (let t = 0; t < 2; t++) for (const k of Object.keys(CHARGE_MAX)) this.charges[t][k] = Math.min(CHARGE_MAX[k], Math.max(0, this.charges[t][k] ?? 0));
-    if (this.rules.enemyFirstStrike != null) this.nextStrike[1] = this.rules.enemyFirstStrike;
+    if (this.rules.enemyCharges && this.charges[1]) Object.assign(this.charges[1], this.rules.enemyCharges);
+    for (let t = 0; t < TC; t++) for (const k of Object.keys(CHARGE_MAX)) this.charges[t][k] = Math.min(CHARGE_MAX[k], Math.max(0, this.charges[t][k] ?? 0));
+    if (this.rules.enemyFirstStrike != null && this.nextStrike[1] != null) this.nextStrike[1] = this.rules.enemyFirstStrike;
     this.zones = { smoke: [], jam: [], recon: [], mines: [] };
-    this.activation = ['simultaneous', this.rules.enemyActivation || 'alternate']; // human starts classic; AI bounds by bounds
-    this.activeGroup = [0, 0]; this.swapAt = [1e9, 6 + this.rand() * 3];
-    this.stance = ['assault', 'assault']; this.groupStance = [{}, {}];
+    this.activation = TC === 2 && !this.explicitHumans ? ['simultaneous', this.rules.enemyActivation || 'alternate']
+      : Array.from({ length: TC }, (_, t) => this.humanTeams.has(t) ? 'simultaneous' : (this.rules.enemyActivation || 'alternate'));
+    this.activeGroup = Array.from({ length: TC }, () => 0); this.swapAt = Array.from({ length: TC }, (_, t) => this.activation[t] === 'alternate' ? 6 + this.rand() * 3 : 1e9);
+    this.stance = Array.from({ length: TC }, () => 'assault'); this.groupStance = Array.from({ length: TC }, () => ({}));
     // --- deployment window & campaign mode ---
     this.mode = ['annihilation', 'hold', 'hq'].includes(mode) ? mode : 'annihilation';
     this.prep = Math.max(0, prep); this.phase = this.prep > 0 ? 'prep' : 'fight';
     this.objective = null; this.hq = [];
     this.useSkill = (team, id, aim) => useSkill(this, team, id, aim);
-    const [A, B] = army || armies(this.rand, count, drones); this.army = [A, B];
-    const spots = field.spawns(count, viewer);
+    const pair = army || armies(this.rand, count, drones);
+    const A = pair[0], B = pair[1] || pair[0];
+    this.army = TC === 2 ? [A, B] : [A, [...A], [...A]]; // 3-way default: identical point-cost composition for fairness
+    if (army && army.length === 3 && TC === 3) this.army = army;
+    const spots = TC > 2 || spawnAnchors ? field.spawnsForTeams(TC, count, spawnAnchors) : field.spawns(count, viewer);
     const order = t => ({ heavy: 1, segol: 0, laser: 1, centauro: 0, flak: 2, rocket: 3 }[t] ?? 4);
-    [A, B].forEach((arm, team) => {
-      const other = spots[1 - team], me = spots[team], c = s => s.reduce((a, q) => [a[0] + q[0] / s.length, a[1] + q[1] / s.length], [0, 0]), [ox, oz] = c(other), [mx, mz] = c(me);
+    const c = s => s && s.length ? s.reduce((a, q) => [a[0] + q[0] / s.length, a[1] + q[1] / s.length], [0, 0]) : [0, 0];
+    this.army.forEach((arm, team) => {
+      const me = spots[team] || spots[0], others = spots.filter((_, k) => k !== team).flat(), [ox, oz] = c(others), [mx, mz] = c(me);
       const a0 = Math.atan2(oz - mz, ox - mx);
       // spots nearest to the enemy go to the strong ones
       const sp = [...me].sort((p, q) => Math.hypot(p[0] - ox, p[1] - oz) - Math.hypot(q[0] - ox, q[1] - oz));
@@ -123,8 +134,15 @@ export class Battle {
       gr.forEach((t, i) => { const s = sp[i % sp.length] || [mx, mz]; this.add(t, team, s[0], s[1], a0, tFor(t)); });
       ar.forEach((t, i) => this.add(t, team, mx + (i - .5) * 1.4 * -Math.sin(a0) - Math.cos(a0), mz + (i - .5) * 1.4 * Math.cos(a0) - Math.sin(a0), a0, tFor(t)));
     });
-    this.units.forEach(u => { u.hp *= hp[u.team]; u.max = u.hp; });
+    this.units.forEach(u => { u.hp *= (hp[u.team] ?? 1); u.max = u.hp; });
     this.setupObjectives();
+  }
+
+  /** Switch a faction between human command and AI takeover (used when a player disconnects mid-match). */
+  setTeamControl(team, isHuman) {
+    if (team < 0 || team >= this.teamCount) return;
+    if (isHuman) { this.humanTeams.add(team); this.aiTeams.delete(team); }
+    else { this.humanTeams.delete(team); this.aiTeams.add(team); }
   }
 
   centerOf(team) {
@@ -186,7 +204,7 @@ export class Battle {
   }
 
   alive(team) { return this.units.filter(u => u.alive && u.team === team); }
-  counts() { return [0, 1].map(t => { let g = 0, a = 0; for (const u of this.units) if (u.alive && u.team === t) u.air ? a++ : g++; return { ground: g, air: a }; }); }
+  counts() { return Array.from({ length: this.teamCount }, (_, t) => { let g = 0, a = 0; for (const u of this.units) if (u.alive && u.team === t) u.air ? a++ : g++; return { ground: g, air: a }; }); }
 
   // ---- tactical command & orders from the player ----
   nextId() { return ++UID; }
@@ -310,14 +328,15 @@ export class Battle {
       refreshZones(this, dt);
       if (!this._aiPrep) {
         this._aiPrep = true;
-        if (this.human >= 0) {
-          const c0 = this.centerOf(0), c1 = this.centerOf(1), mid = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2];
+        if (this.human >= 0 && this.teamCount === 2 && this.rules.enemyMines !== 0) {
+          const aiTeam = [...this.aiTeams][0] ?? (1 - this.human);
+          const c0 = this.centerOf(this.human), c1 = this.centerOf(aiTeam), mid = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2];
           const vx = c1[0] - mid[0], vz = c1[1] - mid[1], vl = Math.hypot(vx, vz) || 1;
           const n = this.rules.enemyMines != null ? this.rules.enemyMines : 1;
           for (let i = 0; i < n; i++) {
             const side = n === 1 ? 0 : (i / (n - 1) - .5) * 2.2;
             const p = this.f.nearestOpen(mid[0] + vx * .25 - vz / vl * side, mid[1] + vz * .25 + vx / vl * side, .5, 3.5) || mid;
-            this.queue.push({ t: 1.8 + i * .8, f: () => !this.over && preplaceMines(this, 1 - this.human, p[0], p[1]) });
+            this.queue.push({ t: 1.8 + i * .8, f: () => !this.over && preplaceMines(this, aiTeam, p[0], p[1]) });
           }
         }
       }
@@ -335,12 +354,15 @@ export class Battle {
     this.fly_shots(dt); this.fly_jets(dt);
     if (!this.over) {
       this.updateObjectives(dt);
-      const g = [0, 1].map(t => units.some(u => u.alive && u.team === t));
+      const g = Array.from({ length: this.teamCount }, (_, t) => units.some(u => u.alive && u.team === t));
       let winner = null, reason = null;
       if (this.mode === 'hq') {
         // HQ mode is decided ONLY by destroying a command post (or timeout); wiping escorts does not end the battle early.
         if (!this.hq[1].alive) { winner = 0; reason = 'hq'; }
         else if (!this.hq[0].alive) { winner = 1; reason = 'hq'; }
+      } else if (this.teamCount > 2) {
+        const aliveT = g.map((ok, t) => ok ? t : -1).filter(t => t >= 0);
+        if (aliveT.length <= 1) { winner = aliveT.length === 1 ? aliveT[0] : -1; reason = 'annihilation'; }
       } else if (!g[0] || !g[1]) { winner = g[0] ? 0 : g[1] ? 1 : -1; reason = 'annihilation'; }
       else if (this.mode === 'hold') {
         if (this.objective.progress[0] >= this.objective.goal) { winner = 0; reason = 'hold'; }
@@ -349,7 +371,11 @@ export class Battle {
       let timeout = false;
       if (winner == null && this.rules.timeLimit && this.t - this.fightStart > this.rules.timeLimit) {
         timeout = true; reason = 'timeout';
-        if (this.mode === 'hq') {
+        if (this.teamCount > 2) {
+          const score = Array.from({ length: this.teamCount }, (_, t) => units.filter(u => u.alive && u.team === t).reduce((s, u) => s + u.hp, 0));
+          const best = Math.max(...score), top = score.map((v, t) => v === best ? t : -1).filter(t => t >= 0);
+          winner = top.length === 1 ? top[0] : -1;
+        } else if (this.mode === 'hq') {
           const r0 = this.hq[0].hp / this.hq[0].max, r1 = this.hq[1].hp / this.hq[1].max;
           winner = r1 - r0 > .02 ? 0 : 1;               // timeout compares remaining HQ integrity; tie favours defender
         } else winner = 1;
@@ -369,15 +395,16 @@ export class Battle {
   // each side's commander: rotates bounding overwatch, plots CP skills, calls the plane when enemies bunch up
   commander() {
     if (this.phase !== 'fight') return;
-    for (let team = 0; team < 2; team++) {
+    for (let team = 0; team < this.teamCount; team++) {
       if (this.activation[team] === 'alternate' && this.t >= this.swapAt[team]) {
         this.activeGroup[team] = 1 - this.activeGroup[team]; this.swapAt[team] = this.t + 6;
         this.emit('activation', { team, group: this.activeGroup[team] });
       }
     }
-    if (this.human >= 0) aiSkills(this, 1 - this.human);
-    for (let team = 0; team < 2; team++) {
-      if (team === this.human || (this.charges[team].airstrike || 0) <= 0 || this.t < this.nextStrike[team]) continue;
+    const skillAi = this.explicitHumans ? [...this.aiTeams] : (this.human >= 0 ? [1 - this.human] : []);
+    for (const t of skillAi) aiSkills(this, t);
+    for (let team = 0; team < this.teamCount; team++) {
+      if ((this.explicitHumans ? !this.aiTeams.has(team) : team === this.human) || (this.charges[team].airstrike || 0) <= 0 || this.t < this.nextStrike[team]) continue;
       const E = this.units.filter(u => u.alive && u.team !== team && !u.air); if (E.length < 2) { this.nextStrike[team] = 1e9; continue; }
       let best = null, bs = 0;
       for (const e of E) for (let k = 0; k < 4; k++) {
