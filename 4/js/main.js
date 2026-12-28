@@ -93,7 +93,7 @@ const show = s => { state = s; document.body.dataset.state = s; }; let toastK = 
 function toast(t, key = 'msg', ms = 0) { const e = $('#toast'); if (t == null) { if (toastK === key) { e.classList.remove('on'); toastK = null; } return; } if (toastK === key && e.textContent === t) return; toastK = key; e.textContent = t; e.classList.add('on'); clearTimeout(e._t); if (ms) e._t = setTimeout(() => toast(null, key), ms); }
 function panel(title, text, buttons) { const p = $('#panel'); p.querySelector('h2').textContent = title; p.querySelector('p').textContent = text || ''; const b = p.querySelector('.acts'); b.replaceChildren(...buttons.map(([t, f, cls]) => { const e = document.createElement('button'); e.className = 'btn ' + (cls || ''); e.textContent = t; e.onclick = () => { p.classList.remove('on'); f(); }; return e; })); p.classList.add('on'); }
 let shown = ''; const wrapPips = [$('#mine'), $('#foe')];
-function pips() { if (window.twMp?.active) return; const B = game.battle; if (!B) return; if (B.t - (hudTactical._t || -1) > .12) { hudTactical._t = B.t; hudTactical(); } const L = [0, 1].map(t => B.units.filter(u => u.team === t).map(u => (u.air ? 'a' : 'g') + (u.alive ? 1 : 0)).sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : b[1] - a[1])).join()), key = L.join('|') + B.charges[0].airstrike; if (key === shown) return; shown = key; L.forEach((s, t) => { wrapPips[t].replaceChildren(...s.split(',').map(k => { const e = document.createElement('i'); e.className = (k[0] === 'a' ? 'air' : '') + (k[1] === '1' ? '' : ' off'); return e; })); wrapPips[t].setAttribute('aria-label', String(B.alive(t).length)); }); }
+function pips() { if (window.twMp?.active || window.twHero?.active) return; const B = game.battle; if (!B) return; if (B.t - (hudTactical._t || -1) > .12) { hudTactical._t = B.t; hudTactical(); } const L = [0, 1].map(t => B.units.filter(u => u.team === t).map(u => (u.air ? 'a' : 'g') + (u.alive ? 1 : 0)).sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : b[1] - a[1])).join()), key = L.join('|') + B.charges[0].airstrike; if (key === shown) return; shown = key; L.forEach((s, t) => { wrapPips[t].replaceChildren(...s.split(',').map(k => { const e = document.createElement('i'); e.className = (k[0] === 'a' ? 'air' : '') + (k[1] === '1' ? '' : ' off'); return e; })); wrapPips[t].setAttribute('aria-label', String(B.alive(t).length)); }); }
 
 // ---------- tactical command HUD ----------
 const SKILL_BTNS = {}, RADIUS = { smoke: 2.35, ew: 3.5, recon: 4.0, cluster: 2.4, mine: 1.8 }, COLOR = { smoke: '#c9cfd4', ew: '#4db8ff', recon: '#5ce1e6', cluster: '#ffb347', mine: '#ff7a59' };
@@ -142,6 +142,7 @@ function hudObjectives(B) {
   if (key && key !== objKey) { objKey = key; el.innerHTML = html; }
 }
 function hudTactical() {
+  if (window.twHero?.active) { window.twHero.refreshHud?.(); return; }
   if (window.twMp?.active) { window.twMp.refreshHud?.(); return; }
   const B = game?.battle; if (!B) return;
   const prep = B.phase === 'prep';
@@ -461,6 +462,7 @@ function finishLevel(B, e) {
   if (newReward && run.pendingReward) openDraft();
 }
 function onEvent(k, e) {
+  if (window.twHero?.active) { window.twHero.onEvent?.(k, e); return; }
   if (k === 'start') { toast(T.evStart, 'msg', 1500); hudTactical(); }
   if (k === 'hqdown' && e.hq) toast(e.hq.team === 1 ? T.evHqDownFoe : T.evHqDownOwn, 'msg', 2600);
   if (k === 'over') { if (demoMode) { deploy(); return; } const B = game.battle;
@@ -601,7 +603,7 @@ const root = document.documentElement, isFull = () => !!(document.fullscreenElem
 function fullMark() { const on = isFull(); $('#full').classList.toggle('on', on); $('#full').setAttribute('aria-label', on ? T.unfull : T.full); resize(); setTimeout(resize, 300); }
 if (canFull) { $('#full').hidden = false; document.body.classList.add('canfull'); fullMark(); for (const n of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(n, fullMark); }
 $('#full').onclick = async () => { try { if (isFull()) await (document.exitFullscreen || document.webkitExitFullscreen).call(document); else await (root.requestFullscreen ? root.requestFullscreen({ navigationUI: 'hide' }) : root.webkitRequestFullscreen()); } catch (e) { console.warn('full screen', e?.message); toast(T.nofull, 'msg', 2500); } };
-async function goHome() { audio.quiet(); aim(false); game.sel.clear(); activeLevel = null; levelStats = null; show('home'); await virtual(false); }
+async function goHome() { if (window.twHero?.active) window.twHero.exit(true); audio.quiet(); aim(false); game.sel.clear(); activeLevel = null; levelStats = null; show('home'); await virtual(false); }
 // campaign branch bindings
 $('#levelEntry').onclick = goLevels; $('#lvBack').onclick = goHome;
 $('#lvClose').onclick = () => $('#levelBrief').classList.remove('on'); $('#levelBrief .shade').onclick = () => $('#levelBrief').classList.remove('on');
@@ -631,7 +633,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { aud
 (async () => {
   try {
     resize(); const bar = $('#bar'); const [m, f] = await Promise.all([loadModels(BASE + 'models/', renderer, k => bar.style.setProperty('--k', k * .9)), loadFx(BASE + 'fx/')]); lib = m; fxData = f; game = new Game({ renderer, lib, fxData, audio, onEvent }); resize(); bar.style.setProperty('--k', 1);
-    window.tw = { get game() { return game; }, get ar() { return ar; }, get state() { return state; }, show, resize, tick, toast, hudTactical, stopAr, tap, pickSkill, setAr: v => { ar = v; }, setSurface: (v, tank) => { surface = v; if (tank) game.setSurface(v, tank); }, setDemoMode: v => { demoMode = v; }, setPaused: v => { paused = v; }, get base() { return BASE; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap };
+    window.tw = { get game() { return game; }, plan, goHome, beginFreeMode: () => { activeLevel = null; levelStats = null; demoMode = false; setup.needed = false; paused = false; }, get ar() { return ar; }, get state() { return state; }, show, resize, tick, toast, hudTactical, stopAr, tap, pickSkill, setAr: v => { ar = v; }, setSurface: (v, tank) => { surface = v; if (tank) game.setSurface(v, tank); }, setDemoMode: v => { demoMode = v; }, setPaused: v => { paused = v; }, get base() { return BASE; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap };
+    if (!window.TW_MP) import('./hero.js').then(m => m.initHero?.()).catch(e => console.warn('hero mode unavailable', e));
     if (TEST) { show('home'); window.twReady = true; return; } demoMode = true; await virtual(false); show('home'); if (TOUCH) setTimeout(() => import('./ar.js').then(m => m.preload({ base: BASE, model: false })).catch(e => console.warn('preload', e?.message)), 1500); try { if (sessionStorage.getItem(MARK)) { sessionStorage.removeItem(MARK); toast(T.allowed, 'msg', 6000); } } catch { }
   } catch (e) { console.error(e); panel(T.fail, String(e?.message || e).slice(0, 200), [[T.retry, () => location.reload(), 'main']]); }
 })();

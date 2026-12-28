@@ -84,8 +84,10 @@ const costOf = a => a.reduce((s, t) => s + TYPES[t].cost, 0);
 
 let UID = 0;
 export class Battle {
-  constructor(field, { seed = 1, count = TANKS, drones = 2, viewer = null, human = 0, emit = () => { }, strikes = 2, army = null, hp = [1, 1], mode = 'annihilation', prep = 5, rules = null, teamCount = 2, humanTeams = null, uidBase = null, spawnAnchors = null } = {}) {
+  constructor(field, { seed = 1, count = TANKS, drones = 2, viewer = null, human = 0, emit = () => { }, strikes = 2, army = null, hp = [1, 1], mode = 'annihilation', prep = 5, rules = null, teamCount = 2, humanTeams = null, uidBase = null, spawnAnchors = null, aiSkillTeams = null } = {}) {
     if (uidBase != null) UID = uidBase;
+    this.aiSkillTeams = aiSkillTeams ? new Set(aiSkillTeams) : null;   // hero mode: AI fires skills/airstrikes for these teams too
+    this.manual = null;                                                 // { id, fwd, turn, aimX, aimY, aimZ, fire } direct manual control of one unit
     this.teamCount = Math.max(2, Math.min(3, teamCount | 0));
     this.explicitHumans = Array.isArray(humanTeams);
     this.humanTeams = new Set(this.explicitHumans ? humanTeams : (human >= 0 ? [human] : []));
@@ -348,9 +350,16 @@ export class Battle {
       refreshZones(this, dt);
       this.commander();
     }
-    for (const u of units) if (u.alive) { if (!this.over && (u.think -= dt) <= 0) { u.think = .35 + this.rand() * .25; this.brain(u); } u.air ? this.fly(u, dt) : this.drive(u, dt); }
+    for (const u of units) if (u.alive) {
+      if (this.manual && u.id === this.manual.id) { this.manualDrive(u, this.manual, dt); continue; }
+      if (!this.over && (u.think -= dt) <= 0) { u.think = .35 + this.rand() * .25; this.brain(u); } u.air ? this.fly(u, dt) : this.drive(u, dt);
+    }
     this.collide(dt);
-    for (const u of units) if (u.alive) { if (!u.air) this.level(u, 0, dt); this.gunner(u, dt); if (!u.air) this.roofGun(u, dt); }
+    for (const u of units) if (u.alive) {
+      if (!u.air) this.level(u, 0, dt);
+      if (this.manual && u.id === this.manual.id) this.manualGun(u, this.manual, dt); else this.gunner(u, dt);
+      if (!u.air) this.roofGun(u, dt);
+    }
     this.fly_shots(dt); this.fly_jets(dt);
     if (!this.over) {
       this.updateObjectives(dt);
@@ -401,10 +410,10 @@ export class Battle {
         this.emit('activation', { team, group: this.activeGroup[team] });
       }
     }
-    const skillAi = this.explicitHumans ? [...this.aiTeams] : (this.human >= 0 ? [1 - this.human] : []);
+    const skillAi = this.aiSkillTeams ? [...this.aiSkillTeams] : (this.explicitHumans ? [...this.aiTeams] : (this.human >= 0 ? [1 - this.human] : []));
     for (const t of skillAi) aiSkills(this, t);
     for (let team = 0; team < this.teamCount; team++) {
-      if ((this.explicitHumans ? !this.aiTeams.has(team) : team === this.human) || (this.charges[team].airstrike || 0) <= 0 || this.t < this.nextStrike[team]) continue;
+      if ((this.aiSkillTeams ? !this.aiSkillTeams.has(team) : (this.explicitHumans ? !this.aiTeams.has(team) : team === this.human)) || (this.charges[team].airstrike || 0) <= 0 || this.t < this.nextStrike[team]) continue;
       const E = this.units.filter(u => u.alive && u.team !== team && !u.air); if (E.length < 2) { this.nextStrike[team] = 1e9; continue; }
       let best = null, bs = 0;
       for (const e of E) for (let k = 0; k < 4; k++) {
@@ -531,6 +540,29 @@ export class Battle {
   go(u, x, z) { const p = this.f.route(u.x, u.z, x, z, Math.max(.4, u.r + .12), this.crowd); u.goal = [x, z]; u.path = p && p.length ? p : null; u.pi = 0; u.stuck = 0; }
 
   // ---- driving ----
+  // Direct player control for one vehicle in hero mode: W/S throttle, A/D steering, muzzle converges on crosshair point.
+  manualDrive(u, m, dt) {
+    const T = u.T; u.path = null; u.goal = null; u.order = null;
+    const fwd = m.fwd || 0, wantV = fwd * T.speed * (fwd < 0 ? .68 : 1.25), wantW = (m.turn || 0) * T.turn * 1.15;
+    const acc = 3.2 / Math.sqrt(T.mass || 1);
+    u.v += clamp(wantV - u.v, -acc * 2.2 * dt, acc * dt); u.w += clamp(wantW - u.w, -11 * dt, 11 * dt);
+    u.acc = (u.v - (u.pv || 0)) / dt; u.pv = u.v; u.a = wrap(u.a + u.w * dt);
+    u.vx *= Math.exp(-5 * dt); u.vz *= Math.exp(-5 * dt);
+    this.place(u, u.x + (Math.cos(u.a) * u.v + u.vx) * dt, u.z + (Math.sin(u.a) * u.v + u.vz) * dt);
+  }
+  manualGun(u, m, dt) {
+    const T = u.T, g = T.gun; u.cool -= dt * (u.jammed ? .8 : 1); u.cool2 -= dt;
+    u.tgt = m.lockTarget && m.lockTarget.alive ? m.lockTarget : null;
+    const [mx, my, mz] = this.muzzle(u), dx = (m.aimX ?? u.x) - mx, dz = (m.aimZ ?? u.z) - mz, d = Math.hypot(dx, dz) || .001, tl = g.v ? d / g.v : 0;
+    const want = wrap(Math.atan2(dz, dx) - u.a), wp = g.kind === 'rocket' ? .2 : Math.atan2((m.aimY ?? my) - my + (g.kind === 'shell' ? .5 * G * tl * tl : 0), d);
+    const e = wrap(want - u.tur), sl = T.slew * 1.55 * (u.jammed ? .5 : 1);
+    u.tur = wrap(u.tur + clamp(e * 8, -sl, sl) * dt);
+    u.gp += clamp((clamp(wp, -.16, .62) - u.gp) * 8, -1.35, 1.35) * dt;
+    u.aimErr = Math.abs(wrap(want - u.tur));
+    if (!m.fire || this.over || this.phase !== 'fight' || u.cool > 0 || u.beam) return;
+    const keep = u.tgt, pt = { x: m.aimX ?? (u.x + Math.cos(u.a + u.tur) * 8), y: m.aimY ?? u.y, z: m.aimZ ?? (u.z + Math.sin(u.a + u.tur) * 8), alive: false, air: false };
+    u.tgt = null; this.shoot(u, g, pt); u.tgt = keep;
+  }
   drive(u, dt) {
     const f = this.f, T = u.T; let wantV = 0, wantW = 0;
     if (u.path) {
