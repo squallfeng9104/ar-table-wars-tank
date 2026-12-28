@@ -25,17 +25,34 @@ const FX_OK = new Set(['fire', 'impact', 'burst', 'skill', 'cluster', 'mine', 'i
   'mgburst', 'mground', 'jetgun', 'jetdown', 'jetcrash', 'ricochet', 'bump']);
 const SH_KINDS = ['shell', 'round', 'missile', 'bomb'];
 const STANCES = new Set(['assault', 'hold', 'spread', 'overwatch']);
+const SKILL_RADIUS = { smoke: 2.35, ew: 3.5, recon: 4.0, cluster: 2.4, mine: 1.8 };
+const SKILL_COLOR = { smoke: '#c9cfd4', ew: '#4db8ff', recon: '#5ce1e6', cluster: '#ffb347', mine: '#ff7a59' };
+const shortAngle = d => Math.atan2(Math.sin(d), Math.cos(d));
+
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch { }
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.append(ta); ta.focus(); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return !!ok;
+  } catch { return false; }
+}
+function flashCopyBtn(btn, ok, label) {
+  if (!btn) return; btn.textContent = ok ? '已复制 ✓' : '请手动复制';
+  if (btn._rt) clearTimeout(btn._rt);
+  btn._rt = setTimeout(() => { btn.textContent = label; }, 1800);
+}
 
 const MP = window.twMp = {
   ws: null, code: '', self: '', seat: -1, host: false, room: null,
   mode: 'pvp', active: false, entering: false, myTeam: 0, teamCount: 2,
   demo: null, mapId: 'triad-bastion', seed: 0,
-  snap: null, snapDirty: false, patched: false, origOnEvent: null,
+  snap: null, snapDirty: false, patched: false, origOnEvent: null, fxQueue: [],
   hostTimer: 0, hudTimer: 0, overTimer: 0, sentOver: false, resultShown: false,
   followCam: false, selGroup: 'all', aimSkill: null, aim0: null, lastTap: { t: 0, u: null },
   pointers: new Map(), ptrMode: null, pinch: 0, name: '玩家', jetCache: new Map(), error: null,
   get tw() { return window.tw; },
 };
+MP.refreshHud = () => syncLocalHud();
 
 function css() {
   if ($('#mpStyle')) return;
@@ -69,12 +86,19 @@ function css() {
 #mpBar .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
 #mpBar button{background:#2b2f36;color:#eef0f2;border:1px solid #4a505a;border-radius:999px;padding:3px 9px;font-size:11px;cursor:pointer}
 #mpBar label{font-size:11px;color:#cbd2dc;display:inline-flex;align-items:center;gap:3px;cursor:pointer}
+body.mpActive #skillbar{bottom:calc(var(--sb) + 24px)}
+body.mpActive .sk{width:50px;height:62px}
+body.mpActive .sk svg{width:22px;height:22px}
+body.mpActive .sk em{font-size:11px}
+body.mpActive #toast{bottom:calc(var(--sb) + 104px)}
+@media (max-width:1180px){#mpBar{gap:6px;padding:4px 10px;font-size:11px;top:6px}#mpBar button{padding:3px 7px;font-size:10.5px}}
 `, '');
   s.id = 'mpStyle'; document.head.append(s);
 }
 
 function lobby() {
   css();
+  document.body.classList.remove('mpActive');
   if (MP.active) { /* leave battle view to room screen */ }
   const old = $('#mpLobby'); old?.remove();
   const root = el('div'); root.id = 'mpLobby'; document.body.append(root);
@@ -90,9 +114,18 @@ function lobby() {
     </div>
     <div id="mpRoom" style="display:none">
       <div class="card">
-        <div class="hint">邀请码（发给朋友，或分享下方链接）</div>
-        <div class="f"><span class="code" id="mpRoomCode"></span><button id="mpCopy">复制邀请链接</button></div>
-        <div class="hint" id="mpInviteUrl" style="word-break:break-all;margin-top:6px"></div>
+        <div class="hint" style="margin-bottom:8px">邀请朋友（二选一）：发「房间号」（对方在联机页输入）或发「邀请网址」（点开直接进房）</div>
+        <div class="f" style="margin:6px 0;flex-wrap:nowrap">
+          <span style="width:58px;flex:none;color:#cbd2dc;font-weight:700">房间号</span>
+          <span class="code" id="mpRoomCode" style="font-size:22px;padding:7px 12px"></span>
+          <button id="mpCopyCode" type="button" style="flex:none">复制房间号</button>
+        </div>
+        <div class="f" style="margin:10px 0 2px;flex-wrap:nowrap">
+          <span style="width:58px;flex:none;color:#cbd2dc;font-weight:700">邀请网址</span>
+          <input id="mpInviteUrl" type="text" readonly style="flex:1;min-width:0;font-size:12px;padding:8px 10px" value="">
+          <button id="mpCopyUrl" type="button" style="flex:none">复制网址</button>
+        </div>
+        <div class="hint" id="mpUrlLanHint" style="margin-top:6px;display:none;color:#ffd27a"></div>
       </div>
       <div class="card"><div class="hint" style="margin-bottom:6px">房间成员（最多 3 人）</div><div class="seats" id="mpSeats"></div></div>
       <div class="card" id="mpSetup">
@@ -157,8 +190,18 @@ function renderRoom(root) {
   root.querySelector('#mpRoom').style.display = '';
   root.querySelector('#mpRoomCode').textContent = MP.code;
   const url = `${location.origin}/mp.html?code=${MP.code}`;
-  root.querySelector('#mpInviteUrl').textContent = url;
-  root.querySelector('#mpCopy').onclick = () => navigator.clipboard?.writeText(url).then(() => { root.querySelector('#mpCopy').textContent = '已复制 ✓'; }).catch(() => { });
+  const urlInput = root.querySelector('#mpInviteUrl');
+  if (urlInput) { urlInput.value = url; urlInput.onclick = () => { urlInput.focus(); urlInput.select(); }; }
+  const lanHint = root.querySelector('#mpUrlLanHint');
+  if (lanHint) {
+    const isLocal = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+    lanHint.style.display = isLocal ? '' : 'none';
+    if (isLocal) lanHint.textContent = '小提示：当前是 127.0.0.1，邀请网址只能本机两个窗口之间用；局域网别的电脑要加入时，房主请先改用本机局域网 IP 打开本页，再点「复制网址」。';
+  }
+  const codeBtn = root.querySelector('#mpCopyCode');
+  if (codeBtn) codeBtn.onclick = async () => flashCopyBtn(codeBtn, await copyText(MP.code || ''), '复制房间号');
+  const urlBtn = root.querySelector('#mpCopyUrl');
+  if (urlBtn) urlBtn.onclick = async () => flashCopyBtn(urlBtn, await copyText(url), '复制网址');
   const seats = root.querySelector('#mpSeats'); seats.innerHTML = '';
   const pvp = r.mode !== 'coop';
   for (let i = 0; i < 3; i++) {
@@ -202,9 +245,14 @@ function renderBarText(extra = '') {
   const counts = B ? [0, 1, 2].slice(0, MP.teamCount).map(t => `<span style="color:${TEAM_COLOR(t)}">${TEAM_NAME(t)[0]}${B.alive(t).length}</span>`).join(' ') : '';
   b.innerHTML = `<span>房号 <b>${MP.code}</b></span><span class="mpCol"><i class="dot" style="background:${col}"></i>${MP.mode === 'coop' ? '合作蓝方' : '你控' + TEAM_NAME(MP.myTeam)}</span><span class="mpAlive">${counts}</span>${extra ? `<span>${esc(extra)}</span>` : ''}` +
     `<button id="mpFocusOwn" title="把镜头拉回己方队伍上空">己方视角</button>` +
+    `<button id="mpFsBtn" title="全屏显示可避免窗口超出屏幕导致底部技能点不到">${document.fullscreenElement ? '退出全屏' : '全屏'}</button>` +
     (MP.host ? `<button id="mpBackBtn" title="结束本局并返回准备大厅">回大厅</button>` : `<label><input type="checkbox" id="mpFollow"${MP.followCam ? ' checked' : ''}>跟随房主镜头</label>`) +
     `<button id="mpBarLeave">退出</button>`;
   b.querySelector('#mpFocusOwn').onclick = () => focusOwnTeam(true);
+  b.querySelector('#mpFsBtn').onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
+    else document.documentElement.requestFullscreen?.().catch(() => MP.tw?.toast('浏览器未允许全屏，可按键盘 F11 手动切换全屏', 'msg', 2600));
+  };
   b.querySelector('#mpBackBtn') && (b.querySelector('#mpBackBtn').onclick = () => { if (MP.host) send({ t: 'back' }); });
   b.querySelector('#mpFollow') && (b.querySelector('#mpFollow').onchange = e => { MP.followCam = e.target.checked; });
   b.querySelector('#mpBarLeave').onclick = () => leaveMp();
@@ -345,13 +393,15 @@ async function enterBattle({ mapId, seed, mode, room }) {
     MP.mapId = def.id; MP.seed = seed; MP.mode = mode; MP.myTeam = myTeam; MP.teamCount = teamCount; MP.tankSize = size;
     MP.room = room; MP.active = true; MP.resultShown = false; MP.sentOver = false; MP.snapDirty = false;
     MP.followCam = false; MP.selGroup = 'all'; MP.aimSkill = null; MP.maxAir = 0; MP.jetCache.clear(); G.sel.clear();
+    document.body.classList.add('mpActive');
     setMpAim(null);
     tw.show('fight'); tw.hudTactical(); tw.toast(null, 'load');
     bar(); syncLocalHud(); focusOwnTeam(true);
 
     patchGameOnce(G);
     if (MP.host) startHostLoop(); else MP.hostTimer = 0;
-    MP.hudTimer = setInterval(() => { if (MP.active) { syncLocalHud(); if (MP.active && MP.room && $('#mpBar')?.classList.contains('on')) updateBarCountsOnly(); } }, 150);
+    clearInterval(MP.hudTimer);
+    MP.hudTimer = setInterval(() => { if (MP.active) { syncLocalHud(); updateBarCountsOnly(); } }, 80);
     window.twMp = MP;
   } catch (e) {
     console.error('mp enterBattle failed', e);
@@ -377,6 +427,15 @@ function patchGameOnce(G) {
     const B = this.battle;
     if (B && !MP.host) {
       if (MP.snapDirty) { MP.snapDirty = false; applySnap(); }
+      const k = 1 - Math.exp(-Math.min(dtReal, .1) * 15);
+      for (const u of B.units) {
+        if (u.rx == null) continue;
+        u.x += (u.rx - u.x) * k; u.z += (u.rz - u.z) * k;
+        if (u.ry != null) u.y += (u.ry - u.y) * k;
+        if (u.ra != null) u.a += shortAngle(u.ra - u.a) * k;
+        if (u.rtur != null) u.tur += shortAngle(u.rtur - u.tur) * k;
+      }
+      for (const j of B.jets) if (j.rx != null) { j.x += (j.rx - j.x) * k; j.y += (j.ry - j.y) * k; j.z += (j.rz - j.z) * k; }
       for (const s of B.shots) { s.x += (s.vx || 0) * dtReal; s.y += (s.vy || 0) * dtReal; s.z += (s.vz || 0) * dtReal; }
     }
     if (B && MP.followCam && !MP.host && MP.snap?.cam && MP.demo?.orb) Object.assign(MP.demo.orb, MP.snap.cam);
@@ -427,12 +486,14 @@ const zoneSnap = arr => (arr || []).map(z => [+z.x.toFixed(2), +z.z.toFixed(2), 
 function startHostLoop() {
   clearInterval(MP.hostTimer);
   const G = MP.tw.game, B = G.battle;
+  MP.fxQueue = [];
   // Hook Battle.emit so every muzzle flash, impact and skill on the host is relayed to guests (Game.onEvent alone does not carry fire/impact).
+  // FX are batched into the 10 Hz state snapshot so the guest processes them inside its render frame rather than in random WS bursts.
   const origEmit = B.emit;
   B.emit = (k, e) => {
     origEmit(k, e);
     if (MP.host && MP.active && !MP.fxQuiet && MP.tw.game.battle === B) {
-      const p = packFx(k, e); if (p) send({ t: 'fx', k, e: p });
+      const p = packFx(k, e); if (p) { MP.fxQueue.push({ k, e: p }); if (MP.fxQueue.length > 200) MP.fxQueue.splice(0, MP.fxQueue.length - 200); }
     }
   };
   MP.hostTimer = setInterval(() => {
@@ -449,6 +510,7 @@ function startHostLoop() {
         u.alive ? 1 : 0, +(u.v || 0).toFixed(3), +(u.roll || 0).toFixed(3), +(u.pitch || 0).toFixed(3), u.air ? 1 : 0, u.type, u.team]),
       j: BB.jets.map(j => [j.id, j.team, +j.x.toFixed(2), +j.y.toFixed(2), +j.z.toFixed(2), +j.dx.toFixed(3), +j.dz.toFixed(3), +(j.bank || 0).toFixed(3), +(j.pitch || 0).toFixed(3), +(j.hp || 0).toFixed(1)]),
       sh: BB.shots.slice(0, 60).map(s => [Math.max(0, SH_KINDS.indexOf(s.kind)), s.mg ? 1 : 0, s.big ? 1 : 0, +s.x.toFixed(3), +s.y.toFixed(3), +s.z.toFixed(3), +(s.vx || 0).toFixed(3), +(s.vy || 0).toFixed(3), +(s.vz || 0).toFixed(3)]),
+      fx: MP.fxQueue.splice(0, 120),
       cam,
     } });
     if (BB.over && !MP.sentOver) { MP.sentOver = true; send({ t: 'over', winner: BB.over.winner, reason: BB.over.reason, overT: BB.over.t }); }
@@ -459,13 +521,15 @@ function applySnap() {
   const s = MP.snap, G = MP.tw?.game, B = G?.battle; if (!s || !B) return;
   const byId = new Map(B.units.map(u => [u.id, u]));
   for (const a of s.u) {
-    let u = byId.get(a[0]);
+    let u = byId.get(a[0]), fresh = false;
     if (!u) {
       u = B.add(a[13], a[14], a[1], a[3], a[4]); u.id = a[0];
-      G.addUnit(u, 0); byId.set(u.id, u);
+      G.addUnit(u, 0); byId.set(u.id, u); fresh = true;
     }
     const wasAlive = u.alive;
-    [u.x, u.y, u.z, u.a, u.tur, u.gp, u.hp] = a.slice(1, 8);
+    u.rx = a[1]; u.ry = a[2]; u.rz = a[3]; u.ra = a[4]; u.rtur = a[5];
+    if (fresh || Math.hypot(u.rx - u.x, u.rz - u.z) > 12) { u.x = u.rx; u.y = u.ry; u.z = u.rz; u.a = u.ra; u.tur = u.rtur; }
+    u.gp = a[6]; u.hp = a[7];
     u.alive = !!a[8]; u.v = a[9]; u.roll = a[10]; u.pitch = a[11]; u.air = !!a[12];
     if (wasAlive && !u.alive && G.vis.has(u.id)) G.on_kill({ u, dx: 0, dz: 0, dmg: 0 });
   }
@@ -479,18 +543,36 @@ function applySnap() {
   // Jets: keep exact array membership so Game.jet() cleans up destroyed aircraft, and create visuals for new ones
   const oldJets = new Map(B.jets.map(j => [j.id, j])), newJets = [];
   for (const r of s.j || []) {
-    let j = oldJets.get(r[0]) || { id: r[0], size: JET.size };
-    Object.assign(j, { team: r[1], x: r[2], y: r[3], z: r[4], dx: r[5], dz: r[6], bank: r[7], pitch: r[8], hp: r[9], alive: true });
+    let j = oldJets.get(r[0]), fresh = false;
+    if (!j) { j = { id: r[0], size: JET.size }; fresh = true; }
+    Object.assign(j, { team: r[1], rx: r[2], ry: r[3], rz: r[4], dx: r[5], dz: r[6], bank: r[7], pitch: r[8], hp: r[9], alive: true });
+    if (fresh || j.x == null) { j.x = r[2]; j.y = r[3]; j.z = r[4]; }
     MP.jetCache.set(j.id, j); newJets.push(j);
   }
   B.jets = newJets;
   for (const j of newJets) if (!G.jets.has(j.id)) { try { G.on_jet({ jet: j }); } catch { } }
-  // Projectiles: recreate compact objects and extrapolate locally at frame rate between snapshots
-  B.shots = (s.sh || []).map(r => ({ kind: SH_KINDS[r[0]] || 'shell', mg: !!r[1], big: !!r[2], x: r[3], y: r[4], z: r[5], vx: r[6], vy: r[7], vz: r[8] }));
+  // Projectiles: blend toward server position while extrapolating locally so tracers never snap backwards every 100 ms
+  const oldShots = B.shots || [], used = new Set(), nextShots = [];
+  for (const r of s.sh || []) {
+    let best = null, bd = 3.2, bi = -1;
+    for (let i = 0; i < oldShots.length; i++) {
+      if (used.has(i)) continue; const o = oldShots[i];
+      if ((o.mg ? 1 : 0) !== r[1] || o.kind !== (SH_KINDS[r[0]] || 'shell')) continue;
+      const d = Math.hypot(o.x - r[3], o.z - r[5]); if (d < bd) { bd = d; best = o; bi = i; }
+    }
+    if (best) {
+      used.add(bi); best.vx = r[6]; best.vy = r[7]; best.vz = r[8];
+      best.x += (r[3] - best.x) * .45; best.y += (r[4] - best.y) * .45; best.z += (r[5] - best.z) * .45;
+      nextShots.push(best);
+    } else nextShots.push({ kind: SH_KINDS[r[0]] || 'shell', mg: !!r[1], big: !!r[2], x: r[3], y: r[4], z: r[5], vx: r[6], vy: r[7], vz: r[8] });
+  }
+  B.shots = nextShots;
+  for (const f of s.fx || []) playFx(f.k, f.e);
   if (s.t != null) B.t = s.t;
   if (s.phase) B.phase = s.phase;
   if (s.prep != null) B.prep = s.prep;
   if (s.over) B.over = { ...(B.over || {}), ...s.over };
+  syncLocalHud();
 }
 
 // ---------- Local HUD for arbitrary controlled faction (main.js HUD defaults to team 0) ----------
@@ -503,8 +585,9 @@ function selectedOwnIds() {
 
 function syncLocalHud() {
   const tw = MP.tw, G = tw?.game, B = G?.battle; if (!B || !MP.active) return;
-  tw.hudTactical?.();
   const C = myCharges(B), prep = B.phase === 'prep', t = MP.myTeam;
+  $('#prep')?.classList.toggle('on', prep);
+  if (prep && $('#prepNum')) $('#prepNum').textContent = Math.max(1, Math.ceil(B.prep || 0));
   for (const s of SKILLS) {
     const b = s.id === 'airstrike' ? $('#strike') : $('#sk_' + s.id); if (!b) continue;
     const left = C[s.id] || 0;
@@ -540,7 +623,9 @@ function syncLocalHud() {
   const B2 = B;
   const makePips = (elPip, teams) => {
     if (!elPip) return;
-    const list = B2.units.filter(u => teams.includes(u.team)).sort((a, b) => (b.alive - a.alive) || (a.air - b.air)).slice(0, 18);
+    const list = B2.units.filter(u => teams.includes(u.team)).sort((a, b) => (b.alive - a.alive) || (a.air - b.air) || (a.id - b.id)).slice(0, 18);
+    const key = list.map(u => `${u.id}:${u.alive ? 1 : 0}`).join(',');
+    if (elPip._pk === key) return; elPip._pk = key;
     elPip.replaceChildren(...list.map(u => { const e = document.createElement('i'); e.className = (u.air ? 'air ' : '') + (u.alive ? '' : 'off'); if (u.alive) e.style.setProperty('background', TEAM_COLOR(u.team), 'important'); return e; }));
   };
   makePips($('#mine'), [t]);
@@ -550,6 +635,11 @@ function syncLocalHud() {
 }
 
 // ---------- Local camera, selection & semantic orders (no screen-coordinate forwarding) ----------
+function skillCirclePreview(id) {
+  const q = MP.tw?.game?.pickTable(.5, .56) || [0, 0];
+  return { kind: 'circle', x: q[0], z: q[1], r: (id === 'smoke' ? 2.35 : SKILL_RADIUS[id]) || 2, color: SKILL_COLOR[id] || '#5bb8ff' };
+}
+
 function setMpAim(id) {
   MP.aimSkill = id || null; MP.aim0 = null;
   const G = MP.tw?.game; G?.setAim(null);
@@ -559,8 +649,10 @@ function setMpAim(id) {
   }
   if (!id) MP.tw?.toast(null, 'aim');
   else {
-    const kind = BY_ID[id]?.aim, hint = kind === 'line' ? '按住桌面划出轰炸航线后松开（右键取消）' : kind === 'enemy' ? '点击一名敌方单位进行精确打击' : kind === 'ally' ? '点击一名己方单位进行抢修' : '点击桌面选择技能落点';
+    const kind = BY_ID[id]?.aim, hint = kind === 'line' ? '在桌面按住划线后松开，或单击桌面直接释放（右键 / Esc 取消）' : kind === 'enemy' ? '点击一名敌方单位进行精确打击（右键 / Esc 取消）' : kind === 'ally' ? '点击一名己方单位进行抢修（右键 / Esc 取消）' : '移动鼠标查看范围圈，点击桌面释放（右键 / Esc 取消）';
     MP.tw?.toast(`${BY_ID[id]?.name}：${hint}`, 'aim');
+    if (kind === 'point') G?.setAim(skillCirclePreview(id));
+    else if (kind === 'line') { const q = G?.pickTable(.5, .56) || [0, 0]; G?.setAim(computeLineAim(q, [q[0], q[1]])); }
   }
 }
 
@@ -619,6 +711,7 @@ function localTap(x, y) {
 
 function issueCmd(cmd) {
   if (!MP.active) return;
+  if (cmd?.k === 'skill' && !MP.host && BY_ID[cmd.id]) MP.tw?.toast(`${BY_ID[cmd.id].name} 指令已发送…`, 'skill-sent', 1100);
   if (MP.host) return execCmd({ team: MP.myTeam, from: MP.self, cmd });
   send({ t: 'cmd', cmd });
 }
@@ -715,7 +808,20 @@ function bindMpInput() {
     if (MP.ptrMode === 'aim') { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight); MP.aim0 = q || null; }
   }, true);
   window.addEventListener('pointermove', e => {
-    if (!MP.active || (!MP.pointers.has(e.pointerId) && (e.target !== cv && isBlockingUi(e.target)))) return;
+    if (!MP.active) return;
+    // Hover aim preview on canvas (no button held)
+    if (!MP.pointers.has(e.pointerId)) {
+      if (e.target !== cv) { if (isBlockingUi(e.target)) return; return; }
+      e.stopImmediatePropagation();
+      if (MP.aimSkill) {
+        const kind = BY_ID[MP.aimSkill]?.aim, G = MP.tw.game;
+        if (kind === 'point' || kind === 'line') {
+          const q = G.pickTable(e.clientX / innerWidth, e.clientY / innerHeight);
+          if (q) G.setAim(kind === 'point' ? { kind: 'circle', x: q[0], z: q[1], r: (MP.aimSkill === 'smoke' ? 2.35 : SKILL_RADIUS[MP.aimSkill]) || 2, color: SKILL_COLOR[MP.aimSkill] || '#5bb8ff' } : computeLineAim(q, [q[0], q[1]]));
+        }
+      }
+      return;
+    }
     e.stopImmediatePropagation();
     const p = MP.pointers.get(e.pointerId); if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
@@ -723,6 +829,8 @@ function bindMpInput() {
     if (!o) return;
     if (MP.pointers.size === 2 || MP.ptrMode === 'pinch') { if (MP.pointers.size !== 2) return; const [a, b] = [...MP.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (MP.pinch) MP.demo.zoom(MP.pinch / Math.max(1, d)); MP.pinch = d; MP.demo.pan(dx / innerWidth / 2, dy / innerHeight / 2); MP.ptrMode = 'pinch'; return; }
     if (MP.ptrMode === 'aim' && MP.aim0) { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight); if (q) MP.tw.game.setAim(computeLineAim(MP.aim0, q)); return; }
+    // While aiming a point/target skill, never convert a click into camera orbit (which used to swallow skill casts)
+    if (MP.aimSkill) return;
     if (!far) return;
     MP.ptrMode = 'orbit'; MP.demo.turn(dx / innerWidth, dy / innerHeight);
   }, true);
@@ -748,6 +856,15 @@ function bindMpInput() {
     const b = e.target?.closest?.('button'); if (!b || isOwnUi(b)) return;
     e.preventDefault(); e.stopImmediatePropagation(); handleHudButton(b);
   }, true);
+  window.addEventListener('keydown', e => {
+    if (!MP.active) return;
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.key === 'Escape') { if (MP.aimSkill) { e.preventDefault(); e.stopImmediatePropagation(); setMpAim(null); } return; }
+    if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const s = SKILLS.find(q => q.key === e.key);
+    if (s) { e.preventDefault(); e.stopImmediatePropagation(); localPickSkill(s.id); }
+  }, true);
+  document.addEventListener('fullscreenchange', () => { const fb = $('#mpFsBtn'); if (fb) fb.textContent = document.fullscreenElement ? '退出全屏' : '全屏'; });
 }
 
 function showResult(e) {
