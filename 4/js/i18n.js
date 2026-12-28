@@ -34,7 +34,7 @@ export const UI = {
     play: '在我的餐桌上开战', virtual: '不开启摄像头游玩', here1: '开始游戏', sub: '你的蓝色坦克对抗红色敌军。消灭所有红色坦克即可获胜。',
     qr: '想在自己的餐桌上开战？用手机摄像头对准这里。', you: '我方', foes: '敌方', copy: '复制链接', copied: '已复制',
     load: '加载中', credits: '制作信息', camera: '正在开启摄像头', find: '将摄像头对准桌面', move: '缓慢移动手机，环绕桌面', more: '再多展示一点，绕到桌面的另一侧', ready: '桌面已就绪', down: '将手机向下倾斜，对准桌面', slower: '再慢一点', done: '开始战斗', build: '正在构建战场',
-    hint: '点选一辆坦克，再点击桌面', hintAR: '圈选你的坦克，再点击桌面', aim: '在桌面上划出空袭路线', all: '全选', strike: '空袭', win: '胜利', lose: '失败', draw: '平局', again: '再战一局', rescan: '重新扫描', resume: '继续', sound: '音效', size: '坦克尺寸', s: 'S', m: 'M', l: 'L', exit: '退出', left: '辆幸存', lost: '跟丢了桌面，请重新对准桌面', close: '关闭', on: '开', off: '关', full: '全屏', unfull: '退出全屏', nofull: '此处无法进入全屏', restart: '重新开始',
+    hint: '点选一辆坦克，再点击桌面', hintAR: '圈选你的坦克，再点击桌面', aim: '在桌面上划出空袭路线', aimCancelHint: '左键使用 · 右键取消（触屏单击使用 · 第二指点屏取消）', all: '全选', strike: '空袭', win: '胜利', lose: '失败', draw: '平局', again: '再战一局', rescan: '重新扫描', resume: '继续', sound: '音效', size: '坦克尺寸', s: 'S', m: 'M', l: 'L', exit: '退出', left: '辆幸存', lost: '跟丢了桌面，请重新对准桌面', close: '关闭', on: '开', off: '关', full: '全屏', unfull: '退出全屏', nofull: '此处无法进入全屏', restart: '重新开始',
     allowed: '权限已开启，请点击“在我的餐桌上开战”', denied: '无法使用摄像头', deniedT: '请允许此页面使用摄像头和运动传感器，然后重试。', nosup: '此处无法使用摄像头', nosupT: '请复制链接，在 Safari 中打开并粘贴到地址栏。在应用内嵌浏览器中摄像头无法工作。', fail: '摄像头启动失败', gone: '手机的图形渲染已中断', retry: '重试', here: '在这里开战', back: '返回', small: '桌面太小了', smallT: '请清理出一些空间，或展示整张桌面。', bare: '未能识别桌面物体', bareT: '无法计算出桌上物体的形状。', bareFew: '画面太少。请从不同角度缓慢环绕桌面移动手机。', bareOld: '此浏览器无法计算物体形状。iPhone 需要 iOS 26 或更高版本。', bareGo: '在空桌面上开战',
     // tactical bar & HUD
     grpAll: '全部', actOff: '交替跃进', stAssault: '突击', stHold: '固守', stSpread: '疏散', stWatch: '警戒',
@@ -59,6 +59,16 @@ export const UI = {
     badgeLevel: '第 {no} 关 · {mode}', levelHudTitle: '第 {no} 关 · {name}', levelHudLeft: '剩余 {s}s',
     cardBest: '最佳 {t}s · 幸存 {n}', cardBudget: '{b} 分', briefNo: '第 {no} 关 · {mode} · 出战分 {budget}',
     goalMain: '主目标：{s}', goalStar: '星级目标：{s}', bestNote: ' 最佳记录 {t} 秒。', unitPt: '{c} 分',
+    mapLabel: '作战地形：{m}', mapTagFmt: '地图 · {m}', budgetBonusFmt: '战役奖励 +{n}', budgetLabelRun: '出战分（含战役加成）',
+    runBarEmpty: '尚未获得战役提升卡 · 通关任意关卡可三选一强化', runBarActive: '战役强化 {n} 项 · 出战分 +{b}',
+    runPerkDetail: '战役强化一览', perkDraftTitle: '选择一项战役强化', perkDraftSub: '首次通关奖励 · 三选一（仅当前战役累积生效，重复通关不重复发卡）',
+    perkReroll: '换一批（免费 1 次）', perkRerolled: '本关已重随过', perkPickHint: '选择此卡', perkStackFmt: '{n}/{max} 阶',
+    lvResetBtn: '重置', resetTitle: '重置关卡战役？', resetBody: '将清空全部关卡的星级与最佳记录、重新锁定后续关卡，并清空当前战役已累计的所有提升卡与出战分加成。此操作不可撤销。',
+    resetCancel: '取消', resetConfirm: '确认全部重置', resetDone: '关卡战役进度与提升卡已重置',
+    lvResetOne: '重置本关', levelResetToast: '已重置本关至初始状态', claimRewardBtn: '领取提升卡奖励',
+    nextWithLoadout: '下一关（保留编队）', budgetFromRun: '基础 {base} + 加成 {bonus}', mapsUnlockedHint: '关卡专属大地图（1.60–1.80 m）',
+    mapSelectTitle: '作战地形', mapLockedNote: '关卡专属地形', groundCapFmt: '地面 {g}/{maxG} · 空中 {a}/{maxA}',
+    perkAlreadyClaimed: '本关首通奖励已领取，重复通关不重复发卡', perkPickedFmt: '已选择：{t}', perkEmptyPool: '可选项已领完，无需再选', perkLater: '稍后选择（可在关卡列表补领）',
     setupTitleLevel: '第 {no} 关 · {name}', actLive: '交替 {g}', resLine: '{n} {left} · 用时 {t} 秒', levelEntryFmt: '关卡战役 · {n} 关',
   },
   en: {
@@ -66,7 +76,7 @@ export const UI = {
     play: 'Play on my table', virtual: 'Play without camera', here1: 'Play here', sub: 'Your blue armour against the red army. Wipe them out or complete the objective to win.',
     qr: 'To play on your own table, point your phone camera here.', you: 'You', foes: 'Enemy', copy: 'Copy link', copied: 'Copied',
     load: 'Loading', credits: 'Credits', camera: 'Starting camera', find: 'Point camera at the table', move: 'Move slowly around the table', more: 'A bit more — show the other side', ready: 'Table ready', down: 'Tilt phone down at the table', slower: 'A little slower', done: 'Start battle', build: 'Building battlefield',
-    hint: 'Tap a tank, then tap the table', hintAR: 'Lasso your tanks, then tap the table', aim: 'Draw the air strike path on the table', all: 'All', strike: 'Strike', win: 'VICTORY', lose: 'DEFEAT', draw: 'DRAW', again: 'Play again', rescan: 'Rescan', resume: 'Resume', sound: 'Sound', size: 'Tank size', s: 'S', m: 'M', l: 'L', exit: 'Exit', left: 'left', lost: 'Lost the table. Show it again', close: 'Close', on: 'on', off: 'off', full: 'Full screen', unfull: 'Exit full screen', nofull: 'Full screen unavailable here', restart: 'Restart',
+    hint: 'Tap a tank, then tap the table', hintAR: 'Lasso your tanks, then tap the table', aim: 'Draw the air strike path on the table', aimCancelHint: 'Left-click to use · right-click to cancel (touch: tap to use · second finger cancels)', all: 'All', strike: 'Strike', win: 'VICTORY', lose: 'DEFEAT', draw: 'DRAW', again: 'Play again', rescan: 'Rescan', resume: 'Resume', sound: 'Sound', size: 'Tank size', s: 'S', m: 'M', l: 'L', exit: 'Exit', left: 'left', lost: 'Lost the table. Show it again', close: 'Close', on: 'on', off: 'off', full: 'Full screen', unfull: 'Exit full screen', nofull: 'Full screen unavailable here', restart: 'Restart',
     allowed: 'Allowed. Tap "Play on my table"', denied: 'Camera access denied', deniedT: 'Allow camera and motion sensors for this page, then try again.', nosup: 'Camera unavailable here', nosupT: 'Copy the link and open it in Safari. Camera does not work inside this app.', fail: 'Could not start', gone: 'Graphics were stopped by the phone', retry: 'Retry', here: 'Play here', back: 'Back', small: 'Table too small', smallT: 'Clear some space or show the whole table.', bare: 'Objects not recognised', bareT: 'Could not measure objects on the table.', bareFew: 'Too few frames. Move slowly around the table from different angles.', bareOld: 'This browser cannot measure shapes. iPhone needs iOS 26 or newer.', bareGo: 'Play on an empty table',
     grpAll: 'All', actOff: 'Leapfrog', stAssault: 'Assault', stHold: 'Hold', stSpread: 'Spread', stWatch: 'Watch',
     prepTip: 'Deployment · tap Mine then tap the table', ucHold: 'Hold', ucDisperse: 'Spread', ucCancel: 'Auto',
@@ -90,6 +100,16 @@ export const UI = {
     badgeLevel: 'L{no} · {mode}', levelHudTitle: 'Level {no} · {name}', levelHudLeft: '{s}s left',
     cardBest: 'Best {t}s · {n} left', cardBudget: '{b} pts', briefNo: 'Level {no} · {mode} · {budget} pts',
     goalMain: 'Primary: {s}', goalStar: 'Bonus: {s}', bestNote: ' Best clear: {t}s.', unitPt: '{c} pts',
+    mapLabel: 'Battlefield: {m}', mapTagFmt: 'Map · {m}', budgetBonusFmt: 'Campaign bonus +{n}', budgetLabelRun: 'Budget (incl. bonus)',
+    runBarEmpty: 'No campaign perks yet · clear a level for a 3-card draft', runBarActive: 'Perks active: {n} · Budget bonus +{b}',
+    runPerkDetail: 'Active campaign perks', perkDraftTitle: 'Choose a Campaign Upgrade', perkDraftSub: 'First-clear reward · pick 1 of 3 (stacks across levels for this campaign run)',
+    perkReroll: 'Reroll (1 free)', perkRerolled: 'Reroll used for this level', perkPickHint: 'Pick', perkStackFmt: '{n}/{max}',
+    lvResetBtn: 'Reset', resetTitle: 'Reset campaign progress?', resetBody: 'This clears all level stars and best times, relocks later levels, and removes every roguelite upgrade and deployment bonus earned in this campaign. This cannot be undone.',
+    resetCancel: 'Cancel', resetConfirm: 'Reset everything', resetDone: 'Campaign progress and upgrades have been reset',
+    lvResetOne: 'Reset level', levelResetToast: 'Level restarted from a clean slate', claimRewardBtn: 'Claim upgrade reward',
+    nextWithLoadout: 'Next level (keep loadout)', budgetFromRun: 'Base {base} + bonus {bonus}', mapsUnlockedHint: 'Dedicated large battlefields (1.60–1.80 m)',
+    mapSelectTitle: 'Battlefield', mapLockedNote: 'Level battlefield', groundCapFmt: 'Ground {g}/{maxG} · Air {a}/{maxA}',
+    perkAlreadyClaimed: 'First-clear perk already earned for this level (no repeat drops)', perkPickedFmt: 'Picked: {t}', perkEmptyPool: 'All available upgrades have been claimed', perkLater: 'Decide later (claim from level list)',
     setupTitleLevel: 'Level {no} · {name}', actLive: 'Next {g}', resLine: '{n} {left} · {t}s', levelEntryFmt: 'Campaign Levels ({n})',
   },
 };
@@ -125,7 +145,7 @@ export const SKILL_I18N = {
 export const LEVEL_I18N = {
   en: {
     l1: {
-      name: 'Frontier Contact', brief: 'Scouts have met the enemy vanguard. Use bounding overwatch, dispersion and single-unit focus fire to clear the area.',
+      name: 'Frontier Contact', brief: 'Scouts have met the enemy vanguard in the Crossroads District. Use street-corner cover, bounding overwatch and single-unit focus fire to clear the area.',
       tags: ['No enemy air strike', '90 s limit'], stars: ['Eliminate enemy forces', 'At least 3 units survive', 'Win within 60 s'],
     },
     l2: {
@@ -148,10 +168,18 @@ export const LEVEL_I18N = {
       name: 'Iron Citadel', brief: 'Final assault on a fortified HQ (320 HP) protected by mines and air strikes. Execute the full tactical chain to land the decisive blow.',
       tags: ['Enemy HQ 320 HP', 'Pre-placed mines + 2 air strikes', 'Full skill kit'], stars: ['Destroy the enemy HQ', 'At least 3 units survive', 'Finish within 120 s'],
     },
+    l7: {
+      name: 'Iron Curtain Line', brief: 'The supply hub in Canyon Pass is under full-scale assault. Hold the strongpoint for 45 s using ridge platforms and chokepoints while enemy air strikes and cluster salvos hammer your line.',
+      tags: ['Enemy air strike ×2 + cluster ×2', '2 enemy minefields', 'Hardened enemy armour'], stars: ['Secure the objective', 'At least 4 units survive', 'Finish within 110 s'],
+    },
+    l8: {
+      name: 'Final Engagement', brief: 'The decisive battle unfolds inside Iron Bastion. Lead a full-strength armoured brigade against elite formations holding the outer ring and inner citadel, and wipe them out.',
+      tags: ['Full enemy skill kit', 'Enemy armour +18% / firepower +12%', '180 s limit'], stars: ['Eliminate all enemy forces', 'At least 4 units survive', 'Win within 150 s'],
+    },
   },
   zh: {
     l1: {
-      name: '前沿接触', brief: '侦察排与敌军先头部队发生接触。学会编组交替跃进、分散走位与单控集火，清剿全部敌军。',
+      name: '前沿接触', brief: '侦察排与敌军先头部队在十字街区接触。利用街角掩体交替跃进、分散走位与单控集火，清剿全部敌军。',
       tags: ['敌方无空袭', '限时 90 秒'], stars: ['全歼敌军', '幸存 ≥ 3 辆', '60 秒内获胜'],
     },
     l2: {
@@ -173,6 +201,14 @@ export const LEVEL_I18N = {
     l6: {
       name: '钢铁核心', brief: '最终总攻。敌军精锐旅固守强化指挥所（320 HP），前沿雷场与空袭齐备。以完整战术链条拿下决胜一击。',
       tags: ['敌方指挥部 320 HP', '预置雷场 + 空袭 ×2', '全技能'], stars: ['摧毁敌方指挥部', '幸存 ≥ 3 辆', '120 秒内完成'],
+    },
+    l7: {
+      name: '铁壁防线', brief: '裂谷隘口的补给枢纽遭到敌军主力强攻。依托两侧高台与隘口地形累计控制据点 45 秒，顶住空袭与集束弹药的轮番反扑。',
+      tags: ['敌方空袭 ×2 + 集束 ×2', '敌方预置 2 处雷场', '敌方装甲强化'], stars: ['完成据点控制', '幸存 ≥ 4 辆', '110 秒内完成'],
+    },
+    l8: {
+      name: '终局会战', brief: '最终决战在钢铁环堡展开。敌军精锐集群镇守外环与内城，我方满编装甲旅发起全面总攻。合理运用全部强化与战术技能，全歼敌军。',
+      tags: ['敌方全技能加强', '敌方装甲 +18% / 火力 +12%', '限时 180 秒'], stars: ['全歼敌军', '幸存 ≥ 4 辆', '150 秒内获胜'],
     },
   },
 };

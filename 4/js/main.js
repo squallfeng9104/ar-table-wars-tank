@@ -4,8 +4,10 @@ import { Game } from './game.js';
 import { Field } from './field.js';
 import { fairAsync } from './fair.js'; import { TANKS, TYPES, balanceArmy, rng } from './battle.js';
 import { SKILLS, BY_ID, SKILL_CHARGES, SMOKE_TIME } from './skills.js';
-import { LEVELS, BY_LEVEL_ID, MAX_STARS, loadProgress, totalStars, isUnlocked, recordClear, rateLevel, enemyArmy } from './levels.js';
+import { LEVELS, BY_LEVEL_ID, MAX_STARS, loadProgress, totalStars, isUnlocked, recordClear, rateLevel, enemyArmy, resetProgress } from './levels.js';
 import { UI, UNIT_NAMES, SKILL_I18N, getLang, setLang, fmt, registerData } from './i18n.js';
+import { MAPS, getMap, mapLabel as mapNameOf } from './maps.js';
+import { BY_PERK, freshRun, loadRun, saveRun, clone, drawPerks, applyPerk, perkInfo, effectiveRules, runStats, runSummaryLines } from './perks.js';
 import { loadModels, TEAM } from './models.js';
 import { loadFx } from './fx.js';
 import { Audio3 } from './audio.js';
@@ -50,9 +52,11 @@ function speak() {
   MODE_SHORT = { annihilation: T.msA, hold: T.msH, hq: T.msQ };
   if (!TOUCH) { $('#play').hidden = true; $('#qr').hidden = false; $('#virtual').textContent = T.here1; $('#virtual').classList.add('main'); }
   else { $('#play').hidden = false; $('#qr').hidden = true; $('#virtual').classList.remove('main'); }
+  $('#restart').textContent = activeLevel ? T.lvResetOne : T.restart;
   if (state === 'levels') renderLevels();
   if ($('#levelBrief')?.classList.contains('on') && briefLevel) openBrief(briefLevel);
   if ($('#setup')?.classList.contains('on')) renderSetup();
+  if ($('#perkDraft')?.classList.contains('on') && draftState) renderPerkDraft();
   if (game?.battle) hudTactical();
 }
 registerData({ SKILLS, LEVELS });
@@ -105,7 +109,6 @@ for (const s of SKILLS) {
   bar.append(b); SKILL_BTNS[s.id] = b;
 }
 for (const b of document.querySelectorAll('[data-langbtn]')) b.onclick = e => { e.stopPropagation(); switchLanguage(); };
-speak();
 function pickSkill(id) {
   const B = game?.battle; if (!B || B.over) return;
   const S = BY_ID[id]; if (!S) return;
@@ -149,8 +152,8 @@ function hudTactical() {
   if (activeLevel) {
     const left = Math.max(0, Math.ceil((B.rules.timeLimit || 0) - (B.t - B.fightStart)));
     const s = levelStats || { used: {} }, goals = activeLevel.stars.slice(1);
-    const key = `${activeLevel.id}|${LANG}|${left}|${goals.map(g => g.check(s) ? 1 : 0).join('')}`;
-    if (key !== hudTactical._lk) { hudTactical._lk = key; lh.innerHTML = `<div>${fmt(T.levelHudTitle, { no: activeLevel.no, name: activeLevel.name })}</div><div class="t">${fmt(T.levelHudLeft, { s: left })}</div><div class="g">${goals.map(g => `${g.check(s) ? '★' : '☆'} ${g.label}`).join('<br>')}</div>`; }
+    const key = `${activeLevel.id}|${LANG}|${left}|${goals.map(g => g.check?.(s) ? 1 : 0).join('')}`;
+    if (key !== hudTactical._lk) { hudTactical._lk = key; lh.innerHTML = `<div>${fmt(T.levelHudTitle, { no: activeLevel.no, name: activeLevel.name })}</div><div class="t">${fmt(T.levelHudLeft, { s: left })}</div><div class="g">${goals.map(g => `${g.check?.(s) ? '★' : '☆'} ${g.label}`).join('<br>')}</div>`; }
     lh.classList.add('on');
   } else { hudTactical._lk = ''; lh.classList.remove('on'); }
   for (const s of SKILLS) {
@@ -161,6 +164,9 @@ function hudTactical() {
     const badge = b.querySelector('.cost');
     if (badge) { const txt = '×' + left; if (badge.textContent !== txt) badge.textContent = txt; badge.classList.toggle('zero', left <= 0); }
     if (s.id === 'airstrike') {
+      const pb = document.querySelector('#strike b');
+      if (B._maxAir == null) B._maxAir = Math.max(0, B.charges[0].airstrike || 0);
+      if (pb && pb.children.length !== B._maxAir) pb.innerHTML = '<i></i>'.repeat(B._maxAir);
       document.querySelectorAll('#strike b i').forEach((e, i) => e.classList.toggle('off', i >= left));
       const sb = $('#strikeCost'); if (sb) { sb.textContent = '×' + left; sb.classList.toggle('zero', left <= 0); }
     }
@@ -182,7 +188,27 @@ function hudTactical() {
 // ---------- battle ----------
 const open = F => { let n = 0; for (let i = 0; i < F.wall.length; i++) if (!F.wall[i]) n++; return n * F.cell * F.cell; };
 function plan(surface) {
-  const u = surface.unitsPerMetre || 1; let size = .06 * u, F = new Field(surface, size), a = open(F); size = clamp(size * Math.sqrt(a / 135), .040 * u, .074 * u) * sizeK; F = new Field(surface, size); a = open(F); return { size, count: clamp(Math.round(a / 16), 3, TANKS), area: a };
+  const u = surface.unitsPerMetre || 1, def = getMap(surface.mapId);
+  let size = .062 * u, F = new Field(surface, size), a = open(F);
+  size = clamp(.062 * Math.sqrt(a / 205), .048, .072) * u * sizeK; F = new Field(surface, size); a = open(F);
+  if (ar?.virtual) return { size, count: def.maxGround || TANKS, maxGround: def.maxGround || TANKS, area: a, def };
+  return { size, count: clamp(Math.round(a / 16), 3, TANKS), maxGround: clamp(Math.round(a / 16), 3, TANKS), area: a, def };
+}
+async function ensureDemoMap(mapId = 'oak-classic') {
+  const id = getMap(mapId).id;
+  toast(T.load, 'load');
+  if (!ar?.virtual) {
+    await stopAr(); game?.clear?.();
+    const { createDemo } = await import('./demo.js');
+    ar = await createDemo({ renderer, base: BASE, mapId: id });
+    ar.onFrame = tick; resize();
+    await ar.start(TEST?.stepped ? { stepped: true } : {});
+    surface = await ar.finishScan();
+  } else if (ar.mapId !== id) {
+    surface = await ar.loadMap(id); ar.recenter();
+  } else surface = await ar.finishScan();
+  toast(null, 'load');
+  return surface;
 }
 // virtual table: your side at the bottom, both armies in view, clear of the counters and the buttons
 function frameArmies(now) {
@@ -190,27 +216,33 @@ function frameArmies(now) {
   const mid = t => { let x = 0, z = 0, n = 0; U.forEach((u, i) => { if (u.team === t) { x += pts[i].x; z += pts[i].z; n++; } }); return n ? [x / n, z / n] : null; }, a = mid(0), b = mid(1); if (!a || !b) return; const az = Math.atan2(a[1] - b[1], a[0] - b[0]), low = H < 520;
   ar.frameAll(pts, [40 / W, (low ? 66 : 110) / H, 40 / W, (low ? 26 : W < H ? 128 : 70) / H], W < H ? [az] : [az - 1.45, az + 1.45, az - 1, az + 1, az], now);
 }
-// ---------- standalone campaign branch (levels) ----------
+// ---------- standalone campaign branch (levels) + roguelite run ----------
 let activeLevel = null, levelStats = null, progress = loadProgress(), briefLevel = null;
+let run = loadRun(), levelEntrySnap = null, draftState = null;
 const starsText = n => '★'.repeat(n) + '☆'.repeat(3 - n);
 function renderLevels() {
   progress = loadProgress(); $('#lvTot').textContent = `★ ${totalStars(progress)} / ${MAX_STARS}`;
+  const st = runStats(run);
+  $('#runBarText').textContent = st.cards > 0 ? fmt(T.runBarActive, { n: st.cards, b: run.budgetBonus || 0 }) : T.runBarEmpty;
+  $('#runDetail').hidden = st.cards === 0;
+  $('#lvClaim').hidden = !run.pendingReward;
   $('#lvList').replaceChildren(...LEVELS.map(l => {
-    const st = progress.stars?.[l.id] || 0, unlocked = isUnlocked(l, progress), best = progress.best?.[l.id];
+    const stN = progress.stars?.[l.id] || 0, unlocked = isUnlocked(l, progress), best = progress.best?.[l.id];
     const b = document.createElement('button'); b.className = 'lvCard' + (unlocked ? '' : ' locked'); b.id = 'lvCard_' + l.id; b.disabled = !unlocked;
+    const effB = effectiveRules(l, run).budget;
     b.innerHTML = `<div class="top"><span class="no">${l.no}</span><span class="nm">${unlocked ? l.name : T.locked}</span><span class="md">${MODE_SHORT[l.mode]}</span></div>` +
       `<div class="br">${unlocked ? l.brief : T.unlockHint}</div>` +
-      `<div class="tags">${unlocked ? (l.tags || []).map(t => `<span>${t}</span>`).join('') : ''}</div>` +
-      `<div class="bot"><span class="st">${unlocked ? starsText(st) : '🔒'}</span><span>${best ? fmt(T.cardBest, { t: best.time, n: best.survivors }) : fmt(T.cardBudget, { b: l.budget })}</span></div>`;
+      `<div class="tags">${unlocked ? `<span class="mapTag">${mapNameOf(l.map, LANG)}</span>` + (l.tags || []).map(t => `<span>${t}</span>`).join('') : ''}</div>` +
+      `<div class="bot"><span class="st">${unlocked ? starsText(stN) : '🔒'}</span><span>${best ? fmt(T.cardBest, { t: best.time, n: best.survivors }) : fmt(T.cardBudget, { b: effB })}</span></div>`;
     b.onclick = () => openBrief(l);
     return b;
   }));
 }
 function openBrief(level) {
-  briefLevel = level; const p = loadProgress();
-  const c = $('#levelBrief'); c.querySelector('.lvBNo').textContent = fmt(T.briefNo, { no: level.no, mode: MODE_SHORT[level.mode], budget: level.budget });
+  briefLevel = level; const p = loadProgress(), eff = effectiveRules(level, run);
+  const c = $('#levelBrief'); c.querySelector('.lvBNo').textContent = fmt(T.briefNo, { no: level.no, mode: MODE_SHORT[level.mode], budget: eff.budget });
   c.querySelector('.lvBName').textContent = level.name; c.querySelector('.lvBBrief').textContent = level.brief;
-  c.querySelector('.lvBTags').replaceChildren(...(level.tags || []).map(t => { const e = document.createElement('span'); e.textContent = t; return e; }));
+  c.querySelector('.lvBTags').replaceChildren(...[`${fmt(T.mapLabel, { m: mapNameOf(level.map, LANG) })}`].map(t => { const e = document.createElement('span'); e.className = 'mapTag'; e.textContent = t; return e; }).concat((level.tags || []).map(t => { const e = document.createElement('span'); e.textContent = t; return e; })));
   c.querySelector('.lvBGoals').replaceChildren(...level.stars.map((s, i) => { const e = document.createElement('div'); e.textContent = fmt(i === 0 ? T.goalMain : T.goalStar, { s: s.label }); return e; }));
   const best = p.best?.[level.id]; if (best) c.querySelector('.lvBBrief').textContent += fmt(T.bestNote, { t: best.time });
   c.classList.add('on');
@@ -218,40 +250,127 @@ function openBrief(level) {
 function trimArmy(arr, maxG, maxA) {
   let g = 0, a = 0; return arr.filter(t => TYPES[t].air ? (a < maxA && ++a) : (g < maxG && ++g));
 }
+function fitLoadout(arr, budget, maxG, maxA) {
+  const clean = trimArmy((arr || []).filter(t => SETUP_ORDER.includes(t)), maxG, maxA);
+  while (clean.length > 2 && costOf(clean) > budget) clean.pop();
+  return clean;
+}
 async function startLevel(level) {
-  activeLevel = level; levelStats = { used: {} }; demoMode = false; audio.unlock();
-  $('#levelBrief').classList.remove('on'); $('#panel').classList.remove('on');
-  if (!ar?.virtual) { await stopAr(); toast(T.load, 'load'); const { createDemo } = await import('./demo.js'); ar = await createDemo({ renderer, base: BASE }); ar.onFrame = tick; resize(); await ar.start(TEST?.stepped ? { stepped: true } : {}); surface = await ar.finishScan(); toast(null, 'load'); }
-  setup.mode = level.mode; setup.loadout = level.preset.slice(); setup.needed = true;
+  activeLevel = level; levelStats = { used: {} }; demoMode = false; audio.hush = false; audio.unlock();
+  levelEntrySnap = { levelId: level.id, run: clone(run), loadout: null };
+  $('#levelBrief').classList.remove('on'); $('#panel').classList.remove('on'); $('#perkDraft').classList.remove('on');
+  await ensureDemoMap(level.map);
+  const eff = effectiveRules(level, run);
+  setup.mode = level.mode; setup.budget = eff.budget;
+  const md = getMap(level.map), mc = { maxG: md.maxGround || 6, maxA: md.drones ?? 2 };
+  setup.loadout = fitLoadout(level.preset, eff.budget, mc.maxG, mc.maxA); setup.needed = true;
   show('wait'); await deploy();
 }
-function goLevels() { audio.quiet(); aim(false); game.sel?.clear(); closeSheet(); activeLevel = null; renderLevels(); show('levels'); }
+function goLevels() { audio.quiet(); aim(false); game.sel?.clear(); closeSheet(); activeLevel = null; draftState = null; $('#perkDraft').classList.remove('on'); renderLevels(); show('levels'); }
+
+// ---------- roguelite perk draft & campaign reset ----------
+function makeReward(levelId) {
+  const cards = drawPerks(run, setup.loadout).map(c => c.id);
+  return cards.length ? { levelId, cards, rerolled: false } : null;
+}
+function openDraft() {
+  if (!run.pendingReward) return false;
+  const pr = run.pendingReward;
+  if (!Array.isArray(pr.cards) || !pr.cards.length) { pr.cards = drawPerks(run, setup.loadout).map(c => c.id); saveRun(run); }
+  draftState = { levelId: pr.levelId, cards: pr.cards.map(id => BY_PERK[id]).filter(Boolean), rerolled: !!pr.rerolled };
+  if (!draftState.cards.length) { run.pendingReward = null; saveRun(run); return false; }
+  renderPerkDraft(); $('#perkDraft').classList.add('on');
+  return true;
+}
+function renderPerkDraft() {
+  if (!draftState) return;
+  $('#perkDraftSub').textContent = T.perkDraftSub;
+  $('#perkCards').replaceChildren(...draftState.cards.map(d => {
+    const info = perkInfo(d.id, run, LANG); if (!info) return document.createElement('span');
+    const b = document.createElement('button'); b.className = 'pItem cat-' + info.cat; b.dataset.perk = d.id;
+    b.innerHTML = `<div class="pTop"><span class="pCat">${info.catLabel}</span><span class="pStack">${fmt(T.perkStackFmt, { n: info.stackNow + 1, max: info.stackMax })}</span></div>` +
+      `<div class="pTitle">${info.title}</div><div class="pDesc">${info.desc}${info.capNote ? ' · ' + info.capNote : ''}</div>` +
+      `<div class="pFoot">${T.perkPickHint} →</div>`;
+    b.onclick = () => pickDraftCard(d.id);
+    return b;
+  }));
+  const rb = $('#perkReroll'); rb.disabled = !!draftState.rerolled; rb.textContent = draftState.rerolled ? T.perkRerolled : T.perkReroll;
+  const lines = runSummaryLines(run, LANG, 8);
+  $('#perkSummary').textContent = lines.length ? lines.join(' · ') : T.runBarEmpty;
+}
+function pickDraftCard(id) {
+  if (!draftState || !draftState.cards.some(c => c.id === id)) return false;
+  if (!applyPerk(run, id)) { toast(T.errTarget, 'msg', 1500); return false; }
+  const info = perkInfo(id, null, LANG);
+  run.pendingReward = null; saveRun(run); draftState = null; $('#perkDraft').classList.remove('on');
+  renderLevels(); toast(fmt(T.perkPickedFmt, { t: info?.title || id }), 'msg', 2400);
+  return true;
+}
+function rerollDraft() {
+  if (!draftState || draftState.rerolled) return false;
+  const ex = new Set(draftState.cards.map(c => c.id));
+  let next = drawPerks(run, setup.loadout, Math.random, [...ex]);
+  if (next.length < 3) for (const c of drawPerks(run, setup.loadout)) { if (!next.includes(c) && !next.some(n => n.id === c.id)) next.push(c); if (next.length >= 3) break; }
+  next = next.slice(0, 3);
+  draftState.cards = next; draftState.rerolled = true;
+  if (run.pendingReward) { run.pendingReward.cards = next.map(c => c.id); run.pendingReward.rerolled = true; saveRun(run); }
+  renderPerkDraft(); return true;
+}
+function resetCurrentLevel() {
+  if (!activeLevel) { closeSheet(); $('#lvResult').classList.remove('on'); setup.needed = false; show('wait'); deploy(); return; }
+  $('#lvResult').classList.remove('on'); $('#perkDraft').classList.remove('on'); draftState = null;
+  if (levelEntrySnap) { run = clone(levelEntrySnap.run); saveRun(run); if (levelEntrySnap.loadout) setup.loadout = levelEntrySnap.loadout.slice(); }
+  levelStats = { used: {} }; setup.mode = activeLevel.mode; setup.needed = false; setup.budget = effectiveRules(activeLevel, run).budget;
+  paused = false; aim(false); toast(T.levelResetToast, 'msg', 2200);
+  show('wait'); deploy();
+}
+function doResetCampaign() {
+  resetProgress(); run = freshRun(); saveRun(run);
+  progress = loadProgress(); levelEntrySnap = null; draftState = null;
+  $('#perkDraft').classList.remove('on'); $('#levelBrief').classList.remove('on'); $('#lvResult').classList.remove('on');
+  renderLevels(); toast(T.resetDone, 'msg', 2600);
+}
+function confirmResetCampaign() { panel(T.resetTitle, T.resetBody, [[T.resetCancel, () => { }, ''], [T.resetConfirm, () => doResetCampaign(), 'main']]); }
 
 // ---------- loadout & campaign setup (deployment points) ----------
 const SETUP_ORDER = ['centauro', 'segol', 'heavy', 'laser', 'rocket', 'flak', 'hornet', 'manta'];
-const setup = { mode: 'annihilation', loadout: [], budget: 72, needed: true, resolver: null };
+let savedMapId = 'oak-classic'; try { savedMapId = getMap(localStorage.getItem('tw-free-map') || 'oak-classic').id; } catch { }
+const setup = { mode: 'annihilation', loadout: [], budget: 72, needed: true, resolver: null, mapId: savedMapId };
 const costOf = arr => arr.reduce((s, t) => s + TYPES[t].cost, 0);
-function autoLoadout(budget) {
-  const L = ['segol', 'laser'];
+function activeMapDef() { return getMap(activeLevel ? activeLevel.map : setup.mapId); }
+function freeBudgetFor(d) { return Math.round((d.maxGround || 6) * 10 + (d.drones ?? 2) * 7); }
+function autoLoadout(budget, maxG = 6, maxA = 2) {
+  const L = trimArmy(['segol', 'laser'], maxG, maxA);
   for (let k = 0; k < 32; k++) {
-    const fit = SETUP_ORDER.filter(t => costOf(L) + TYPES[t].cost <= budget);
+    const usedG = L.filter(t => !TYPES[t].air).length, usedA = L.filter(t => TYPES[t].air).length;
+    const fit = SETUP_ORDER.filter(t => costOf(L) + TYPES[t].cost <= budget && (TYPES[t].air ? usedA < maxA : usedG < maxG));
     if (!fit.length) break;
     L.push(fit[Math.random() * fit.length | 0]);
   }
   return L;
 }
 function renderSetup() {
+  const md = activeMapDef(), maxG = md.maxGround || 6, maxA = md.drones ?? 2;
+  const sel = $('#mapSelect');
+  sel.replaceChildren(...MAPS.map(m => { const o = document.createElement('option'); o.value = m.id; o.textContent = `${mapNameOf(m.id, LANG)} (${m.tw.toFixed(2)}×${m.td.toFixed(2)}m)`; return o; }));
+  sel.value = md.id; sel.disabled = !!activeLevel;
+  $('#setupCaps').textContent = fmt(T.groundCapFmt, { g: setup.loadout.filter(t => !TYPES[t].air).length, maxG, a: setup.loadout.filter(t => TYPES[t].air).length, maxA }) + (activeLevel ? ` · ${fmt(T.mapLabel, { m: mapNameOf(md.id, LANG) })}` : '');
   $('#setupUnits').replaceChildren(...SETUP_ORDER.map(t => {
-    const T = TYPES[t], n = setup.loadout.filter(q => q === t).length;
+    const tp = TYPES[t], n = setup.loadout.filter(q => q === t).length;
     const row = document.createElement('div'); row.className = 'urow';
-    row.innerHTML = `<span class="nm">${UNAME[t] || t}</span><span class="pt">${fmt(T.unitPt, { c: TYPES[t].cost })}</span><span class="step"><button data-a="-1" aria-label="减少">−</button><b>${n}</b><button data-a="1" aria-label="增加">+</button></span>`;
+    row.innerHTML = `<span class="nm">${UNAME[t] || t}</span><span class="pt">${fmt(T.unitPt, { c: tp.cost })}</span><span class="step"><button data-a="-1" aria-label="减少">−</button><b>${n}</b><button data-a="1" aria-label="增加">+</button></span>`;
     row.querySelector('[data-a="-1"]').onclick = () => { const i = setup.loadout.lastIndexOf(t); if (i >= 0) setup.loadout.splice(i, 1); renderSetup(); };
-    row.querySelector('[data-a="1"]').onclick = () => { if (costOf(setup.loadout) + T.cost <= setup.budget) setup.loadout.push(t); renderSetup(); };
+    row.querySelector('[data-a="1"]').onclick = () => {
+      const g = setup.loadout.filter(x => !TYPES[x].air).length, a = setup.loadout.filter(x => TYPES[x].air).length;
+      if (costOf(setup.loadout) + tp.cost <= setup.budget && (tp.air ? a < maxA : g < maxG)) setup.loadout.push(t);
+      renderSetup();
+    };
     return row;
   }));
   const used = costOf(setup.loadout), b = $('#budgetVal');
   b.textContent = `${used} / ${setup.budget}`; b.classList.toggle('over', used > setup.budget);
-  $('#setupGo').disabled = used > setup.budget || setup.loadout.length < 2;
+  const gN = setup.loadout.filter(t => !TYPES[t].air).length, aN = setup.loadout.filter(t => TYPES[t].air).length;
+  $('#setupGo').disabled = used > setup.budget || setup.loadout.length < 2 || gN > maxG || aN > maxA;
   for (const el of document.querySelectorAll('#setup .mode')) el.classList.toggle('on', el.dataset.mode === setup.mode);
   $('#setupTitle').textContent = activeLevel ? fmt(T.setupTitleLevel, { no: activeLevel.no, name: activeLevel.name }) : T.setupTitle;
   $('#setupDesc').textContent = activeLevel ? fmt(T.setupDescLevel, { brief: activeLevel.brief }) : T.setupDesc;
@@ -260,32 +379,59 @@ function renderSetup() {
 }
 function openSetup(budget) {
   setup.budget = budget;
-  if (!setup.loadout.length || costOf(setup.loadout) > budget) setup.loadout = activeLevel ? trimArmy(activeLevel.preset, 8, 4) : autoLoadout(budget);
+  const md = activeMapDef(), maxG = md.maxGround || 6, maxA = md.drones ?? 2;
+  setup.loadout = fitLoadout(setup.loadout, budget, maxG, maxA);
+  if (setup.loadout.length < 2) setup.loadout = fitLoadout(activeLevel ? activeLevel.preset : autoLoadout(budget, maxG, maxA), budget, maxG, maxA);
   renderSetup(); $('#setup').classList.add('on');
   return new Promise(r => { setup.resolver = r; });
 }
-$('#setupAuto').onclick = () => { setup.loadout = activeLevel ? trimArmy(activeLevel.preset, 8, 4) : autoLoadout(setup.budget); renderSetup(); };
+$('#mapSelect').onchange = () => {
+  if (activeLevel) return;
+  setup.mapId = getMap($('#mapSelect').value).id;
+  try { localStorage.setItem('tw-free-map', setup.mapId); } catch { }
+  const md = getMap(setup.mapId); setup.budget = freeBudgetFor(md);
+  setup.loadout = fitLoadout(setup.loadout, setup.budget, md.maxGround || 6, md.drones ?? 2);
+  if (setup.loadout.length < 2) setup.loadout = autoLoadout(setup.budget, md.maxGround || 6, md.drones ?? 2);
+  renderSetup();
+};
+$('#setupAuto').onclick = () => { const md = activeMapDef(), maxG = md.maxGround || 6, maxA = md.drones ?? 2; setup.loadout = fitLoadout(activeLevel ? activeLevel.preset : autoLoadout(setup.budget, maxG, maxA), setup.budget, maxG, maxA); renderSetup(); };
 for (const el of document.querySelectorAll('#setup .mode')) el.onclick = () => { setup.mode = el.dataset.mode; renderSetup(); };
 $('#setupGo').onclick = () => { $('#setup').classList.remove('on'); setup.resolver?.(); setup.resolver = null; };
 
 async function deploy() {
-  toast(T.build, 'build'); while (ar && !ar.frame) await nap(16); const p = plan(surface); if (p.area < 26) { toast(null, 'build'); panel(T.small, T.smallT, [[T.rescan, () => scan().catch(failed), 'main'], [T.virtual, () => virtual(true)]]); return; }
-  const drones = p.count > 3 ? 2 : 1;
-  const budget = activeLevel ? Math.round(activeLevel.budget * clamp(p.count / 6, .65, 1.1)) : Math.round(p.count * 9.7 + drones * 7);
-  if (!demoMode && setup.needed && !TEST?.skipSetup) { await openSetup(budget); setup.needed = false; paused = false; }
+  toast(T.build, 'build'); while (ar && !ar.frame) await nap(16);
+  let mapDef = activeLevel ? getMap(activeLevel.map) : getMap(setup.mapId);
+  if (!demoMode && ar?.virtual && ar.mapId !== mapDef.id) surface = await ensureDemoMap(mapDef.id);
+  let p = plan(surface);
+  if (p.area < 26) { toast(null, 'build'); panel(T.small, T.smallT, [[T.rescan, () => scan().catch(failed), 'main'], [T.virtual, () => virtual(true)]]); return; }
+  let drones = mapDef.drones ?? (p.count > 3 ? 2 : 1);
+  const eff = activeLevel ? effectiveRules(activeLevel, run) : null;
+  let levelRules = eff ? { ...eff.rules } : null;
+  if (levelRules && mapDef.holdPoint) levelRules.holdPoint = [mapDef.holdPoint[0] / p.size, mapDef.holdPoint[1] / p.size];
+  const budget = activeLevel ? eff.budget : freeBudgetFor(mapDef);
+  if (!demoMode && setup.needed && !TEST?.skipSetup) {
+    setup.budget = budget; await openSetup(budget); setup.needed = false; paused = false;
+    if (activeLevel && levelEntrySnap) levelEntrySnap.loadout = setup.loadout.slice();
+    if (!activeLevel && ar?.virtual && ar.mapId !== getMap(setup.mapId).id) {
+      surface = await ensureDemoMap(setup.mapId); mapDef = getMap(setup.mapId); p = plan(surface);
+      drones = mapDef.drones ?? (p.count > 3 ? 2 : 1);
+      if (mapDef.holdPoint && levelRules) levelRules.holdPoint = [mapDef.holdPoint[0] / p.size, mapDef.holdPoint[1] / p.size];
+    }
+  }
   toast(null, 'build');
-  if (ar.virtual) { game.world.scene.environment = ar.env; game.world.envReal = true; } game.setSurface(surface, p.size); game.world.setCamera(ar.frame, game.toLocal, 1 / p.size); grid = 1; gridT = 0; const seed = TEST?.seed ?? (Math.random() * 1e9 | 0), c = game.cam.position; const ask = { surface, size: p.size, count: p.count, drones, seed, viewer: [c.x, c.z] };
+  const maxG = ar?.virtual ? (mapDef.maxGround || TANKS) : p.count, spawnCount = maxG;
+  if (ar.virtual) { game.world.scene.environment = ar.env; game.world.envReal = true; } game.setSurface(surface, p.size); game.world.setCamera(ar.frame, game.toLocal, 1 / p.size); grid = 1; gridT = 0; const seed = TEST?.seed ?? (Math.random() * 1e9 | 0), c = game.cam.position; const ask = { surface, size: p.size, count: spawnCount, drones, seed, viewer: [c.x, c.z] };
   let f = { army: undefined, hp: [1, 1] };
   if (!demoMode && !TEST?.fast) {
     if (activeLevel) {
-      f.army = [trimArmy(setup.loadout, p.count, drones), trimArmy(enemyArmy(activeLevel), p.count, drones)];
+      f.army = [trimArmy(setup.loadout, maxG, drones), trimArmy(enemyArmy(activeLevel), maxG, drones)];
     } else {
-      const ai = balanceArmy(rng(seed ^ 0x9e3779b9), costOf(setup.loadout), p.count, drones);
-      f.army = [setup.loadout.slice(), ai];
+      const ai = balanceArmy(rng(seed ^ 0x9e3779b9), costOf(setup.loadout), maxG, drones);
+      f.army = [trimArmy(setup.loadout, maxG, drones), ai];
     }
   }
   const [done] = await Promise.all([f, warmed === !!ar.virtual || TEST && !TEST.warm ? 0 : (warmed = !!ar.virtual, game.warm())]); if (!TEST) await nap(500);
-  toast(null, 'build'); game.start({ seed, count: p.count, drones, army: done.army, hp: done.hp, human: TEST?.auto || demoMode ? -1 : 0, mode: demoMode ? 'annihilation' : setup.mode, prep: demoMode ? 0 : activeLevel?.prep ?? 5, rules: activeLevel?.rules || null });
+  toast(null, 'build'); game.start({ seed, count: spawnCount, drones, army: done.army, hp: done.hp, human: TEST?.auto || demoMode ? -1 : 0, mode: demoMode ? 'annihilation' : (activeLevel ? activeLevel.mode : setup.mode), prep: demoMode ? 0 : activeLevel?.prep ?? 5, rules: demoMode || !activeLevel ? null : levelRules });
   shown = ''; objKey = ''; hudTactical._t = -1; paused = false; show(demoMode ? 'home' : 'fight'); hudTactical(); if (ar.virtual) { ar.drift = demoMode; frameArmies(); }
 }
 let surface = null, warmed = null, demoMode = false;
@@ -296,18 +442,22 @@ function finishLevel(B, e) {
     ownHqRatio: B.hq?.[0] ? Math.max(0, B.hq[0].hp / B.hq[0].max) : 1, used: levelStats?.used || {} };
   const r = rateLevel(activeLevel, stats);
   if (win) progress = recordClear(activeLevel, r.stars, stats);
+  const newReward = win && !run.rewarded[activeLevel.id];
+  if (newReward) { run.rewarded[activeLevel.id] = true; run.pendingReward = makeReward(activeLevel.id); saveRun(run); }
   $('#lvResult').classList.add('on');
   $('#lvResult .stars').textContent = starsText(win ? r.stars : 0);
   $('#lvResult .goals').replaceChildren(...activeLevel.stars.map((s, i) => {
     const d = document.createElement('div'); d.textContent = `${win && r.done[i] ? '★' : '☆'} ${s.label}`; return d;
   }));
   $('#result h2').textContent = win ? T.win : T.lose; $('#result').dataset.win = e.winner;
-  $('#result p').textContent = e.timeout ? T.evTimeout : e.reason === 'hq' ? `${win ? T.evHqKillWin : T.evHqLoss} · ${Math.round(stats.time)}${T.secUnit}` : fmt(T.resLine, { n: stats.survivors, left: T.left, t: Math.round(stats.time) });
+  const baseTxt = e.timeout ? T.evTimeout : e.reason === 'hq' ? `${win ? T.evHqKillWin : T.evHqLoss} · ${Math.round(stats.time)}${T.secUnit}` : fmt(T.resLine, { n: stats.survivors, left: T.left, t: Math.round(stats.time) });
+  $('#result p').textContent = baseTxt + (win && !newReward ? ` · ${T.perkAlreadyClaimed}` : '');
   const idx = LEVELS.indexOf(activeLevel), next = LEVELS[idx + 1];
   $('#again').hidden = $('#resultSetup').hidden = $('#home').hidden = true;
   $('#lvRetry').hidden = $('#lvToList').hidden = false;
-  $('#lvNext').hidden = !(win && next); $('#lvNext').dataset.next = next?.id || '';
+  $('#lvNext').hidden = !(win && next); $('#lvNext').dataset.next = next?.id || ''; $('#lvNext').textContent = T.nextWithLoadout;
   show('over'); audio.quiet();
+  if (newReward && run.pendingReward) openDraft();
 }
 function onEvent(k, e) {
   if (k === 'start') { toast(T.evStart, 'msg', 1500); hudTactical(); }
@@ -331,9 +481,14 @@ function onEvent(k, e) {
 }
 
 // ---------- sessions ----------
-let run = 0; async function stopAr() { run++; found = scanEnd = null; clearTimeout(hereT); $('#place').hidden = true; if (ar) { ar.onFrame = () => { }; try { await ar.stop(); } catch { } ar = null; } }
+let sessionId = 0; async function stopAr() { sessionId++; found = scanEnd = null; clearTimeout(hereT); $('#place').hidden = true; if (ar) { ar.onFrame = () => { }; try { await ar.stop(); } catch { } ar = null; } }
 async function virtual(play) {
-  if (play) audio.unlock(); $('#panel').classList.remove('on'); if (!ar?.virtual) { await stopAr(); toast(T.load, 'load'); const { createDemo } = await import('./demo.js'); ar = await createDemo({ renderer, base: BASE }); ar.onFrame = tick; resize(); await ar.start(TEST?.stepped ? { stepped: true } : {}); surface = await ar.finishScan(); toast(null, 'load'); } demoMode = !play; audio.hush = demoMode; audio.quiet(); ar.recenter(); if (play) show('wait'); await deploy();
+  if (play) audio.unlock(); $('#panel').classList.remove('on');
+  if (!ar?.virtual) {
+    await stopAr(); toast(T.load, 'load'); const { createDemo } = await import('./demo.js');
+    ar = await createDemo({ renderer, base: BASE, mapId: setup.mapId }); ar.onFrame = tick; resize(); await ar.start(TEST?.stepped ? { stepped: true } : {}); surface = await ar.finishScan(); toast(null, 'load');
+  }
+  demoMode = !play; audio.hush = demoMode; audio.quiet(); ar.recenter(); if (play) { setup.needed = true; show('wait'); } await deploy();
 }
 // On claude.ai the page has to ask for the camera and the gyroscope once; allowing them reloads the page, so the next tap starts the game.
 let perm = null; const permReady = window.claude?.use ? window.claude.use('permissions').then(p => { perm = p; }, () => { }) : null, MARK = 'tw-allowed';
@@ -356,7 +511,7 @@ function onStatus(s) { if (state === 'find' && s.state === 'table') found?.(); i
 const building = () => modelK < .99 ? `${T.build} ${Math.round(modelK * 100)}%` : T.build; let found = null, scanEnd = null, hereT = 0;
 const failed = async e => { console.warn('camera', e?.code, e?.message); for (const k of ['cam', 'find', 'scan', 'build']) toast(null, k); const c = e?.code || e?.name; await stopAr(); const V = [T.virtual, () => virtual(true)]; c === 'camera-denied' || c === 'motion-denied' ? panel(T.denied, T.deniedT, [[T.retry, camera, 'main'], V]) : c === 'unsupported' ? panel(T.nosup, T.nosupT, [[T.copy, copyLink, 'main'], V]) : panel(T.fail, String(e?.message || '').slice(0, 140), [[T.retry, camera, 'main'], V]); };
 async function scan() {
-  const id = ++run, mine = () => id === run; game.clear(); if (game.world.table) game.world.table.visible = false;
+  const id = ++sessionId, mine = () => id === sessionId; game.clear(); if (game.world.table) game.world.table.visible = false;
   if (!ar.table?.found) { show('find'); toast(T.find, 'find'); hereT = setTimeout(() => { if (mine() && state === 'find') $('#place').hidden = false; }, 6000); await new Promise(r => { found = r; const t = setInterval(() => { if (!mine() || ar?.table?.found) { clearInterval(t); r(); } }, 200); }); if (!mine()) return; found = null; clearTimeout(hereT); $('#place').hidden = true; }
   toast(null, 'find'); show('scan'); const ring = $('#ring'), btn = $('#scanDone'); let k = 0; btn.disabled = true;
   await new Promise(res => { scanEnd = res; if (TEST?.stepped) { (async () => { for (let i = 0; i < (ar.frames || 0); i += 28) { await ar.step(i); game.world.probe(ar.frame); } res(); })(); return; } ar.startScan(p => { if (!mine() || state !== 'scan') return; k = p.progress; ring.style.setProperty('--k', k); btn.disabled = k < .45; toast(p.hint === 'look-down' ? T.down : p.hint === 'slower' ? T.slower : k < .45 ? T.move : k < .98 ? T.more : T.ready, 'scan'); if (k >= 1) setTimeout(res, 500); }); });
@@ -371,13 +526,22 @@ async function scan() {
 // ---------- touch ----------
 const P = new Map(); let mode = null, start = null, lasso = $('#lasso'), aiming = false, pinch = 0, lastTap = { t: 0 };
 const at = e => [e.clientX / W, e.clientY / H]; const me = () => game.battle?.units.filter(u => u.alive && u.team === 0) || [];
-canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture?.(e.pointerId); P.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: performance.now() }); if (P.size === 2) { mode = 'pinch'; lasso.classList.remove('on'); const [a, b] = [...P.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); return; } mode = null; start = [e.clientX, e.clientY]; if (aiming && BY_ID[aimSkill]?.aim === 'line') { const q = game.pickTable(...at(e)); if (q) { mode = 'aim'; aim0 = q; setAim(q, q); } } });
+canvas.addEventListener('pointerdown', e => {
+  const isMouse = e.pointerType === 'mouse';
+  if (isMouse && e.button === 2) { if (aiming) { P.clear(); mode = null; lasso.classList.remove('on'); aim(false); } return; }   // right click cancels aiming
+  if (isMouse && e.button !== 0) return;
+  if (aiming && !isMouse && P.size >= 1) { P.clear(); mode = 'cancel'; lasso.classList.remove('on'); aim(false); return; }        // touch: second contact cancels aiming
+  try { canvas.setPointerCapture?.(e.pointerId); } catch { } P.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: performance.now() });
+  if (P.size === 2) { mode = 'pinch'; lasso.classList.remove('on'); const [a, b] = [...P.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); return; }
+  mode = null; start = [e.clientX, e.clientY];
+  if (aiming && BY_ID[aimSkill]?.aim === 'line') { const q = game.pickTable(...at(e)); if (q) { mode = 'aim'; aim0 = q; setAim(q, q); } }
+});
 let aim0 = null, aimed = null; function setAim(a, b) { let dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz); if (l < .5) { const f = new THREE.Vector3(0, 0, -1).applyQuaternion(game.cam.quaternion), m = Math.hypot(f.x, f.z) || 1; dx = f.x / m; dz = f.z / m; aimed = { x: a[0], z: a[1], dx, dz }; } else aimed = { x: (a[0] + b[0]) / 2, z: (a[1] + b[1]) / 2, dx: dx / l, dz: dz / l }; game.setAim(aimed); }
 canvas.addEventListener('pointermove', e => {
   const p = P.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; const far = Math.hypot(p.x - p.x0, p.y - p.y0) > 11;
   if (mode === 'pinch') { if (!ar?.virtual) return; const [a, b] = [...P.values()]; if (!b) return; const d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch) ar.zoom(pinch / d); pinch = d; ar.pan(dx / W / 2, dy / H / 2); return; }
   if (mode === 'aim') { const q = game.pickTable(...at(e)); if (q) setAim(aim0, q); return; }
-  if (aiming && BY_ID[aimSkill]?.aim === 'point') { const q = game.pickTable(...at(e)); if (q) game.setAim({ kind: 'circle', x: q[0], z: q[1], r: RADIUS[aimSkill] || 2, color: COLOR[aimSkill] || '#5bb8ff' }); return; }
+  if (aiming && BY_ID[aimSkill]?.aim === 'point') { const q = game.pickTable(...at(e)); const sr = aimSkill === 'smoke' ? Math.min(3.2, 2.35 + (game.battle?.rules?.skillFx?.smokeRadius || 0)) : RADIUS[aimSkill]; if (q) game.setAim({ kind: 'circle', x: q[0], z: q[1], r: sr || 2, color: COLOR[aimSkill] || '#5bb8ff' }); return; }
   if (!far && !mode) return;
   if (ar?.virtual) { mode = 'orbit'; ar.turn(dx / W, dy / H); return; } if (state !== 'fight') return; mode = 'lasso'; const cx = (p.x0 + p.x) / 2, cy = (p.y0 + p.y) / 2, r = Math.hypot(p.x - p.x0, p.y - p.y0) / 2; lasso.style.cssText = `left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px`; lasso.classList.add('on'); pick(cx, cy, r);
 });
@@ -405,7 +569,7 @@ function tap(x, y) {
 function aim(on) {
   aimSkill = on || null; aiming = !!on;
   for (const [id, b] of Object.entries(SKILL_BTNS)) b.classList.toggle('live', id === aimSkill);
-  if (!on) { game.setAim(null); toast(null, 'aim'); } else toast(SKILL_HINT[aimSkill] || T.aim, 'aim');
+  if (!on) { game.setAim(null); toast(null, 'aim'); } else toast((SKILL_HINT[aimSkill] || T.aim) + ' · ' + T.aimCancelHint, 'aim');
 }
 $('#strike').onclick = () => pickSkill('airstrike');
 $('#all').onclick = () => { const L = me().filter(u => selGroup === 'all' || u.group === selGroup); if (game.sel.size === L.length && L.length) game.sel.clear(); else for (const u of L) game.sel.add(u.id); };
@@ -418,7 +582,7 @@ $('#ucHold').onclick = () => { const B = game?.battle, u = selOne(); if (B && u)
 $('#ucDisperse').onclick = () => { const B = game?.battle, u = selOne(); if (B && u) B.orderDisperse([u.id]); };
 $('#ucCancel').onclick = () => { const B = game?.battle, u = selOne(); if (B && u) B.cancelOrder([u.id]); hudTactical(); };
 $('#play').onclick = camera; $('#virtual').onclick = () => virtual(true); $('#scanDone').onclick = () => scanEnd?.(); $('#again').onclick = () => { show('wait'); deploy(); }; $('#home').onclick = goHome;
-$('#pause').onclick = () => { paused = true; audio.quiet(); $('#sheet').classList.add('on'); $('#rescan').hidden = !!ar?.virtual; $('#sheetLevels').hidden = !activeLevel; }; const closeSheet = () => { paused = false; $('#sheet').classList.remove('on'); }; $('#resume').onclick = closeSheet; $('#sheet .shade').onclick = closeSheet; $('#rescan').onclick = () => { closeSheet(); scan().catch(failed); }; $('#restart').onclick = () => { closeSheet(); show('wait'); deploy(); }; $('#leave').onclick = () => { closeSheet(); goHome(); };
+$('#pause').onclick = () => { paused = true; audio.quiet(); $('#restart').textContent = activeLevel ? T.lvResetOne : T.restart; $('#sheet').classList.add('on'); $('#rescan').hidden = !!ar?.virtual; $('#sheetLevels').hidden = !activeLevel; }; const closeSheet = () => { paused = false; $('#sheet').classList.remove('on'); }; $('#resume').onclick = closeSheet; $('#sheet .shade').onclick = closeSheet; $('#rescan').onclick = () => { closeSheet(); scan().catch(failed); }; $('#restart').onclick = () => { if (activeLevel) { closeSheet(); resetCurrentLevel(); } else { closeSheet(); show('wait'); deploy(); } }; $('#leave').onclick = () => { closeSheet(); goHome(); };
 const reopenSetup = () => { $('#sheet').classList.remove('on'); paused = true; setup.needed = true; show('wait'); deploy(); };
 $('#setupBtn').onclick = reopenSetup; $('#resultSetup').onclick = reopenSetup;
 $('#mute').onclick = () => { muted = !muted; audio.mute(muted); $('#mute span').textContent = muted ? T.off : T.on; }; $('#mute span').textContent = T.on; for (const b of document.querySelectorAll('#sizes button')) b.onclick = () => { sizeK = +b.dataset.k; for (const q of document.querySelectorAll('#sizes button')) q.setAttribute('aria-pressed', q === b); closeSheet(); show('wait'); deploy(); };
@@ -435,8 +599,23 @@ $('#levelEntry').onclick = goLevels; $('#lvBack').onclick = goHome;
 $('#lvClose').onclick = () => $('#levelBrief').classList.remove('on'); $('#levelBrief .shade').onclick = () => $('#levelBrief').classList.remove('on');
 $('#lvStart').onclick = () => briefLevel && startLevel(briefLevel);
 $('#lvToList').onclick = goLevels; $('#sheetLevels').onclick = goLevels;
-$('#lvRetry').onclick = () => { levelStats = { used: {} }; setup.needed = false; show('wait'); deploy(); };
-$('#lvNext').onclick = () => { const next = BY_LEVEL_ID[$('#lvNext').dataset.next]; if (!next) return; activeLevel = next; levelStats = { used: {} }; setup.mode = next.mode; setup.loadout = next.preset.slice(); setup.needed = true; show('wait'); deploy(); };
+$('#lvRetry').onclick = () => resetCurrentLevel();
+$('#lvNext').onclick = async () => {
+  const next = BY_LEVEL_ID[$('#lvNext').dataset.next]; if (!next) return;
+  activeLevel = next; levelStats = { used: {} }; levelEntrySnap = { levelId: next.id, run: clone(run), loadout: null };
+  setup.mode = next.mode; setup.needed = true; setup.budget = effectiveRules(next, run).budget;
+  const md = getMap(next.map), maxG = md.maxGround || 6, maxA = md.drones ?? 2;
+  setup.loadout = fitLoadout(setup.loadout, setup.budget, maxG, maxA);
+  if (setup.loadout.length < 2) setup.loadout = fitLoadout(next.preset, setup.budget, maxG, maxA);
+  $('#perkDraft').classList.remove('on'); draftState = null;
+  show('wait'); await ensureDemoMap(next.map); await deploy();
+};
+$('#lvReset').onclick = () => confirmResetCampaign();
+$('#runDetail').onclick = () => { const lines = runSummaryLines(run, LANG, 24); panel(T.runPerkDetail, lines.length ? lines.join('\n') : T.runBarEmpty, [[T.close, () => { }, 'main']]); };
+$('#lvClaim').onclick = () => { openDraft(); };
+$('#perkReroll').onclick = () => rerollDraft();
+$('#perkLater').onclick = () => { $('#perkDraft').classList.remove('on'); };
+speak();
 canvas.addEventListener('webglcontextlost', () => panel(T.gone, '', [[T.retry, () => location.reload(), 'main']]));   // the phone took the graphics away: pictures are not kept twice, so start again
 document.addEventListener('visibilitychange', () => { if (document.hidden) { audio.quiet(); ar?.pause?.(); } else { last = performance.now(); ar?.resume?.(); audio.ctx?.resume?.(); } });
 
@@ -444,7 +623,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { aud
 (async () => {
   try {
     resize(); const bar = $('#bar'); const [m, f] = await Promise.all([loadModels(BASE + 'models/', renderer, k => bar.style.setProperty('--k', k * .9)), loadFx(BASE + 'fx/')]); lib = m; fxData = f; game = new Game({ renderer, lib, fxData, audio, onEvent }); resize(); bar.style.setProperty('--k', 1);
-    window.tw = { get game() { return game; }, get ar() { return ar; }, get state() { return state; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; } };
+    window.tw = { get game() { return game; }, get ar() { return ar; }, get state() { return state; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap };
     if (TEST) { show('home'); window.twReady = true; return; } demoMode = true; await virtual(false); show('home'); if (TOUCH) setTimeout(() => import('./ar.js').then(m => m.preload({ base: BASE, model: false })).catch(e => console.warn('preload', e?.message)), 1500); try { if (sessionStorage.getItem(MARK)) { sessionStorage.removeItem(MARK); toast(T.allowed, 'msg', 6000); } } catch { }
   } catch (e) { console.error(e); panel(T.fail, String(e?.message || e).slice(0, 200), [[T.retry, () => location.reload(), 'main']]); }
 })();

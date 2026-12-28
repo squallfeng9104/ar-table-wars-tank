@@ -191,8 +191,8 @@ export class Field {
     const pop = () => { const top = heap[0], p = heap.pop(), k = key.pop(), n = heap.length; if (n) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && key[c + 1] < key[c]) c++; if (key[c] >= k) break; heap[i] = heap[c]; key[i] = key[c]; i = c; } heap[i] = p; key[i] = k; } return top; };
     const H = p => { const a = Math.abs(p % nx - ex), b = Math.abs(((p / nx) | 0) - ez); return (Math.max(a, b) + .414 * Math.min(a, b)) * cell; };
     g[s0] = 0; from[s0] = -1; stamp[s0] = T; push(s0, H(s0));
-    let found = false, near = s0, nd = H(s0), guard = 0;
-    while (heap.length && guard++ < 14000) {
+    let found = false, near = s0, nd = H(s0), guard = 0, maxExpand = Math.max(14000, nx * nz * 3);
+    while (heap.length && guard++ < maxExpand) {
       const p = pop(); if (p === e) { found = true; break; }
       const hp = H(p); if (hp < nd) { nd = hp; near = p; }
       const i = p % nx, j = (p / nx) | 0;

@@ -2,7 +2,20 @@
 // Heading a: forward = (cos a, sin a) in (x, z); three.js draws it with rotation.y = -a.
 // Tactical Command extension: alternating activation, dispersion, focus fire, stances, limited-charge skills,
 // 5 s pre-battle deployment window, and campaign objectives (hold point / destroy HQ).
-import { useSkill, aiSkills, refreshZones, smokeBlocks, freshCharges, preplaceMines } from './skills.js';
+import { useSkill, aiSkills, refreshZones, smokeBlocks, freshCharges, preplaceMines, CHARGE_MAX } from './skills.js';
+
+/** Clone a unit's stat block with modifiers applied (keeps global TYPES pristine for the other side). */
+export function moddedType(base, m = {}) {
+  const hpAdd = m.hpAdd || 0, dmgMul = m.dmgMul || 1, rldAdd = m.reloadAdd || 0, spdAdd = m.speedAdd || 0;
+  if (!hpAdd && dmgMul === 1 && !rldAdd && !spdAdd) return base;
+  const gun = { ...base.gun };
+  if (gun.dmg != null) gun.dmg = +(gun.dmg * dmgMul).toFixed(3);
+  if (gun.dps != null) gun.dps = +(gun.dps * dmgMul).toFixed(3);
+  if (gun.reload != null) gun.reload = +(gun.reload / (1 + rldAdd)).toFixed(4);
+  const T = { ...base, hp: +(base.hp * (1 + hpAdd)).toFixed(2), speed: +(base.speed * (1 + spdAdd)).toFixed(4), turn: +(base.turn * (1 + spdAdd * .6)).toFixed(4), gun, arm: base.arm ? [...base.arm] : base.arm, range: base.range ? [...base.range] : base.range };
+  if (base.alt) T.alt = { ...base.alt, dmg: base.alt.dmg ? +(base.alt.dmg * dmgMul).toFixed(3) : base.alt.dmg };
+  return T;
+}
 
 export const rng = seed => () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const wrap = a => { a %= 6.283185307; return a > Math.PI ? a - 6.283185307 : a < -Math.PI ? a + 6.283185307 : a; };
@@ -82,6 +95,7 @@ export class Battle {
     this.charges[0].airstrike = this.charges[1].airstrike = strikes;
     if (this.rules.playerCharges) Object.assign(this.charges[0], this.rules.playerCharges);
     if (this.rules.enemyCharges) Object.assign(this.charges[1], this.rules.enemyCharges);
+    for (let t = 0; t < 2; t++) for (const k of Object.keys(CHARGE_MAX)) this.charges[t][k] = Math.min(CHARGE_MAX[k], Math.max(0, this.charges[t][k] ?? 0));
     if (this.rules.enemyFirstStrike != null) this.nextStrike[1] = this.rules.enemyFirstStrike;
     this.zones = { smoke: [], jam: [], recon: [], mines: [] };
     this.activation = ['simultaneous', this.rules.enemyActivation || 'alternate']; // human starts classic; AI bounds by bounds
@@ -101,8 +115,13 @@ export class Battle {
       // spots nearest to the enemy go to the strong ones
       const sp = [...me].sort((p, q) => Math.hypot(p[0] - ox, p[1] - oz) - Math.hypot(q[0] - ox, q[1] - oz));
       const gr = arm.filter(t => !TYPES[t].air).sort((p, q) => order(p) - order(q)), ar = arm.filter(t => TYPES[t].air);
-      gr.forEach((t, i) => { const s = sp[i % sp.length] || [mx, mz]; this.add(t, team, s[0], s[1], a0); });
-      ar.forEach((t, i) => this.add(t, team, mx + (i - .5) * 1.4 * -Math.sin(a0) - Math.cos(a0), mz + (i - .5) * 1.4 * Math.cos(a0) - Math.sin(a0), a0));
+      const tFor = t => {
+        if (team === 0 && this.rules.unitMods?.[t]) { const m = this.rules.unitMods[t]; return moddedType(TYPES[t], { hpAdd: m.hp || 0, dmgMul: 1 + (m.dmg || 0), reloadAdd: m.reload || 0, speedAdd: m.speed || 0 }); }
+        if (team === 1 && ((this.rules.enemyHpMul || 1) !== 1 || (this.rules.enemyDmgMul || 1) !== 1)) return moddedType(TYPES[t], { hpAdd: (this.rules.enemyHpMul || 1) - 1, dmgMul: this.rules.enemyDmgMul || 1 });
+        return TYPES[t];
+      };
+      gr.forEach((t, i) => { const s = sp[i % sp.length] || [mx, mz]; this.add(t, team, s[0], s[1], a0, tFor(t)); });
+      ar.forEach((t, i) => this.add(t, team, mx + (i - .5) * 1.4 * -Math.sin(a0) - Math.cos(a0), mz + (i - .5) * 1.4 * Math.cos(a0) - Math.sin(a0), a0, tFor(t)));
     });
     this.units.forEach(u => { u.hp *= hp[u.team]; u.max = u.hp; });
     this.setupObjectives();
@@ -117,9 +136,9 @@ export class Battle {
     if (this.mode === 'hold') {
       const c0 = this.centerOf(0), c1 = this.centerOf(1);
       const mid = [(c0[0] + c1[0]) / 2, (c0[1] + c1[1]) / 2];
-      const o = this.f.nearestOpen(mid[0], mid[1], .65, 4.5) || mid;
+      const o = this.rules.holdPoint ? (this.f.nearestOpen(this.rules.holdPoint[0], this.rules.holdPoint[1], .65, 7) || [this.rules.holdPoint[0], this.rules.holdPoint[1]]) : (this.f.nearestOpen(mid[0], mid[1], .65, 4.5) || mid);
       const d = Math.min(2.8, Math.max(1.6, Math.hypot(c1[0] - c0[0], c1[1] - c0[1]) * .22));
-      this.objective = { x: o[0], z: o[1], y: this.f.ground(o[0], o[1]), r: d, goal: 45, progress: [0, 0], owner: -1, contested: false, count: [0, 0] };
+      this.objective = { x: o[0], z: o[1], y: this.f.ground(o[0], o[1]), r: d, goal: this.rules.holdGoal || 45, progress: [0, 0], owner: -1, contested: false, count: [0, 0] };
     } else if (this.mode === 'hq') {
       const c0 = this.centerOf(0), c1 = this.centerOf(1);
       const dx = c1[0] - c0[0], dz = c1[1] - c0[1], L = Math.hypot(dx, dz) || 1, ax = dx / L, az = dz / L;
@@ -157,8 +176,8 @@ export class Battle {
     else if (O.owner === 1) { O.progress[1] = Math.min(O.goal, O.progress[1] + dt * (1 + .12 * (b - 1))); O.progress[0] = Math.max(0, O.progress[0] - dt * .45); }
   }
 
-  add(type, team, x, z, a) {
-    const T = TYPES[type], r = this.rand;
+  add(type, team, x, z, a, tOverride = null) {
+    const T = tOverride || TYPES[type], r = this.rand;
     const u = { id: ++UID, type, T, team, x, z, y: T.air ? T.alt0 : this.f.ground(x, z), a, v: 0, w: 0, tur: 0, gp: 0, hp: T.hp, max: T.hp, r: T.wide * T.size * .62, len: T.size * .27, rad: T.size * .5,
       cool: 1 + r() * 2.5, cool2: 6 + r() * 6, think: r() * .5, tgt: null, path: null, pi: 0, goal: null, order: null, hold: 0, stuck: 0, alive: true, air: !!T.air, vx: 0, vz: 0, vy: 0, phase: r() * 6.28, side: r() < .5 ? -1 : 1,
       mg: { a, p: .25, tgt: null, look: r() * .3, cool: .6 + r() * 1.6, side: 1 }, pitch: 0, roll: 0, vp: 0, vr: 0, bob: 0, seen: 0, hurt: 0, kills: 0, ready: false,
@@ -642,13 +661,13 @@ export class Battle {
   damage(e, dmg, by, dx, dz, kind) {
     if (!e.alive) return;
     if (e.kind === 'hq') {
-      e.hp -= dmg * (by && by.team !== e.team && e.spotted ? 1.18 : 1) * HURT; e.hurt = this.t;
+      e.hp -= dmg * (by && by.team !== e.team && e.spotted ? (e.spottedMul || 1.18) : 1) * HURT; e.hurt = this.t;
       if (e.hp <= 0) this.kill(e, by, dx, dz, dmg);
       return;
     }
     // tactical modifiers: dispersion reduces splash; recon spotting amplifies fire
     if (kind === 'splash' && (this.unitStance(e) === 'spread' || e.dispUntil > this.t)) dmg *= .65;
-    if (by && by.team !== e.team && e.spotted) dmg *= 1.18;
+    if (by && by.team !== e.team && e.spotted) dmg *= (e.spottedMul || 1.18);
     let k = 1; if (e.T?.arm) { const l = Math.hypot(dx, dz) || 1, f = -(dx * Math.cos(e.a) + dz * Math.sin(e.a)) / l; k = f > .6 ? e.T.arm[0] : f < -.6 ? e.T.arm[2] : e.T.arm[1]; if (kind === 'splash') k = 1; }
     e.hp -= dmg * k * HURT; e.hurt = this.t; if (kind !== 'beam' && kind !== 'round') { const l = Math.hypot(dx, dz) || 1, j = dmg / 45 / (e.T.mass || .6); e.vx += dx / l * j; e.vz += dz / l * j; e.vp = (e.vp || 0) - j * 2.2 * (dx * Math.cos(e.a) + dz * Math.sin(e.a)) / l; e.vr = (e.vr || 0) + j * 2.2 * (-dx * Math.sin(e.a) + dz * Math.cos(e.a)) / l; }
     if (e.hp <= 0) this.kill(e, by, dx, dz, dmg);
@@ -695,10 +714,11 @@ export class Battle {
   fly_jets(dt) {
     for (let i = this.jets.length - 1; i >= 0; i--) {
       const j = this.jets[i]; if (j.fall) { j.vy = (j.vy || 0) - 3.2 * dt; j.y += j.vy * dt; j.x += j.dx * JET.speed * .8 * dt; j.z += j.dz * JET.speed * .8 * dt; j.bank += dt * 5; const s = this.f.solid(j.x, j.z); if (j.y < Math.max(0, s) + .15 && s > -1e3) { this.emit('jetcrash', { jet: j, x: j.x, y: s, z: j.z }); this.splash(j.x, s, j.z, 1.7, 60, null, -1); this.jets.splice(i, 1); } else if (j.y < -5) this.jets.splice(i, 1); continue; }
+      const airMul = j.team === 0 ? (this.rules.skillFx?.airstrikeDmg || 1) : 1;
       j.s += JET.speed * dt; j.x += j.dx * JET.speed * dt; j.z += j.dz * JET.speed * dt;
       const h = clamp(Math.abs(j.s) / 12, 0, 1); j.y = JET.alt + h * h * 2.6; j.pitch = j.s < 0 ? -.13 * h : .3 * h; j.bank += ((j.s > 1 ? .9 : 0) - j.bank) * Math.min(1, dt * 1.6);
-      if (j.s > -9.5 && j.s < -3.5) { j.fired += dt * 26; while (j.fired >= 1) { j.fired--; const lead = 5.2 + (this.rand() - .5) * .9, off = (this.rand() - .5) * .55, x = j.x + j.dx * lead - j.dz * off, z = j.z + j.dz * lead + j.dx * off, y0 = j.y - .15, L = Math.hypot(x - j.x, y0, z - j.z), v = 26; this.shots.push({ id: ++UID, kind: 'round', jet: 1, x: j.x + j.dx * .9, y: y0, z: j.z + j.dz * .9, vx: (x - j.x) / L * v + j.dx * 4, vy: -y0 / L * v, vz: (z - j.z) / L * v + j.dz * 4, g: 0, dmg: 5.5, air: 1, splash: .3, team: j.team, by: j, life: 1.2 }); this.emit('jetgun', { jet: j }); } }
-      if (j.s > -5.5 && j.bombs === 0 || j.s > -4.1 && j.bombs === 1) { const k = j.bombs++, off = k ? .5 : -.5, tx = j.tx + j.dx * (k ? .7 : -.7) - j.dz * off, tz = j.tz + j.dz * (k ? .7 : -.7) + j.dx * off, T = .62; this.shots.push({ id: ++UID, kind: 'bomb', x: j.x - j.dz * off * .5, y: j.y - .25, z: j.z + j.dx * off * .5, vx: (tx - j.x) / T, vz: (tz - j.z) / T, vy: -(j.y - .25) / T + .5 * G * T, g: G, dmg: 46, splash: 1.15, big: 1, team: j.team, by: j, life: 3 }); this.emit('drop', { jet: j }); }
+      if (j.s > -9.5 && j.s < -3.5) { j.fired += dt * 26; while (j.fired >= 1) { j.fired--; const lead = 5.2 + (this.rand() - .5) * .9, off = (this.rand() - .5) * .55, x = j.x + j.dx * lead - j.dz * off, z = j.z + j.dz * lead + j.dx * off, y0 = j.y - .15, L = Math.hypot(x - j.x, y0, z - j.z), v = 26; this.shots.push({ id: ++UID, kind: 'round', jet: 1, x: j.x + j.dx * .9, y: y0, z: j.z + j.dz * .9, vx: (x - j.x) / L * v + j.dx * 4, vy: -y0 / L * v, vz: (z - j.z) / L * v + j.dz * 4, g: 0, dmg: 5.5 * airMul, air: 1, splash: .3, team: j.team, by: j, life: 1.2 }); this.emit('jetgun', { jet: j }); } }
+      if (j.s > -5.5 && j.bombs === 0 || j.s > -4.1 && j.bombs === 1) { const k = j.bombs++, off = k ? .5 : -.5, tx = j.tx + j.dx * (k ? .7 : -.7) - j.dz * off, tz = j.tz + j.dz * (k ? .7 : -.7) + j.dx * off, T = .62; this.shots.push({ id: ++UID, kind: 'bomb', x: j.x - j.dz * off * .5, y: j.y - .25, z: j.z + j.dx * off * .5, vx: (tx - j.x) / T, vz: (tz - j.z) / T, vy: -(j.y - .25) / T + .5 * G * T, g: G, dmg: 46 * airMul, splash: 1.15, big: 1, team: j.team, by: j, life: 3 }); this.emit('drop', { jet: j }); }
       if (j.s > 30) this.jets.splice(i, 1);
     }
   }

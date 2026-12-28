@@ -61,15 +61,33 @@ export class Game {
   }
   // ---- campaign objective props (capture zone / command HQs) ----
   clearObjectives() {
-    if (this.objVis) { this.scene.remove(this.objVis); this.objVis.geometry.dispose(); this.objVis.material.dispose(); this.objVis = null; }
+    if (this.objVis) { this.scene.remove(this.objVis); this.objVis.traverse(o => { o.geometry?.dispose(); if (o.material) { if (Array.isArray(o.material)) o.material.forEach(m => m.dispose()); else o.material.dispose(); } }); this.objVis = null; }
     for (const g of this.hqVis.values()) this.scene.remove(g); this.hqVis.clear();
   }
   buildObjectives() {
     this.clearObjectives(); const B = this.battle; if (!B) return;
     if (B.mode === 'hold' && B.objective) {
-      const O = B.objective, ring = this.makeRing();
-      ring.position.set(O.x, Math.max(.03, this.fx.floor(O.x, O.z) + .03), O.z);
-      ring.scale.set(O.r, 1, O.r); ring.renderOrder = 4; this.scene.add(ring); this.objVis = ring;
+      // capture zone: thick boundary line, four corner pylons and a tall banner pole at the centre so the point is obvious from any angle
+      const O = B.objective, g = new THREE.Group(), gy = Math.max(.02, O.y ?? this.fx.floor(O.x, O.z));
+      const ring = this.makeRing(); ring.scale.set(O.r, 1, O.r); ring.position.y = .03; ring.renderOrder = 4; g.add(ring);
+      const lineMat = new THREE.MeshBasicMaterial({ color: '#f5f4f0', transparent: true, opacity: .95, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 });
+      const line = new THREE.Mesh(new THREE.RingGeometry(O.r * .955, O.r * 1.015, 72).rotateX(-Math.PI / 2), lineMat); line.position.y = .05; line.renderOrder = 5; g.add(line);
+      const glowMat = new THREE.MeshStandardMaterial({ color: '#f5f4f0', emissive: '#f5f4f0', emissiveIntensity: .55, roughness: .45, metalness: .1 });
+      for (let i = 0; i < 4; i++) {
+        const a = i * Math.PI / 2 + Math.PI / 4, px = Math.cos(a) * O.r, pz = Math.sin(a) * O.r;
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(.032, .048, .46, 8), glowMat); post.position.set(px, .23, pz); post.castShadow = true; g.add(post);
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(.068, 10, 8), glowMat); cap.position.set(px, .5, pz); g.add(cap);
+      }
+      const poleMat = new THREE.MeshStandardMaterial({ color: '#d9dcdf', roughness: .38, metalness: .55 });
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(.03, .045, 2.0, 10), poleMat); pole.position.y = 1.0; pole.castShadow = true; g.add(pole);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(.075, 10, 8), glowMat); knob.position.y = 2.03; g.add(knob);
+      const flagMat = new THREE.MeshStandardMaterial({ color: '#f5f4f0', emissive: '#f5f4f0', emissiveIntensity: .6, roughness: .58, side: THREE.DoubleSide });
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(.86, .5, 8, 1), flagMat); flag.position.set(.46, 1.68, 0); flag.castShadow = true; flag.userData.base = flag.geometry.attributes.position.array.slice(); g.add(flag);
+      // translucent light beam so the capture point reads from far away and through clutter
+      const beamMat = new THREE.MeshBasicMaterial({ color: '#f5f4f0', transparent: true, opacity: .26, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(.035, .11, 2.35, 12, 1, true), beamMat); beam.position.y = 1.18; beam.renderOrder = 3; g.add(beam);
+      g.userData = { ring, flag, beam, tint: [lineMat, glowMat, flagMat, beamMat] };
+      g.position.set(O.x, gy, O.z); this.scene.add(g); this.objVis = g;
     } else if (B.mode === 'hq' && B.hq?.length) {
       for (const h of B.hq) {
         const g = new THREE.Group(), col = TEAM[h.team].ui;
@@ -172,8 +190,13 @@ export class Game {
     if (this.pings?.length) { const q0 = this.q.identity(); this.pings = this.pings.filter(p => (p.t += dt) < .6); for (const p of this.pings) { const k = p.t / .6, e = 1 - (1 - k) ** 3; this.marks.put(p.x, Math.max(0, this.fx.floor(p.x, p.z)), p.z, q0, .1, .1, 0, .15 + .55 * (1 - e), p.col, (1 - k * k)); } }
     if (B?.zones) this.zonesFx(B, dt);
     if (this.objVis && B?.objective) {
-      const O = B.objective, u = this.objVis.material.uniforms; u.t.value += dt;
-      u.col.value.set(O.owner === 0 ? '#5bb8ff' : O.owner === 1 ? '#ff5a45' : O.contested ? '#ffb347' : '#f5f4f0');
+      const O = B.objective, V = this.objVis.userData, col = O.owner === 0 ? '#5bb8ff' : O.owner === 1 ? '#ff5a45' : O.contested ? '#ffa53a' : '#ffd166';
+      const u = V.ring.material.uniforms; u.t.value += dt; u.col.value.set(col);
+      for (const m of V.tint) { m.color.set(col); if (m.emissive) m.emissive.set(col); }
+      V.beam.material.opacity = .2 + .1 * Math.sin(this.time * 3.2);
+      const pa = V.flag.geometry.attributes.position, base = V.flag.userData.base;
+      for (let i = 0; i < pa.count; i++) pa.setZ(i, Math.sin(base[i * 3] * 7.5 - this.time * 6) * .1 * (base[i * 3] + .43) + Math.sin(base[i * 3] * 3 + this.time * 3) * .035);
+      pa.needsUpdate = true;
     }
     this.roof(dt); this.rigid.step(dt); this.order(dt); F.step(dt, this.cam.position); this.marks.end(); this.world.syncFx(F, dt); this.world.paint(dt); F.setLight(this.world.key, this.world.amb);
   }
@@ -258,7 +281,7 @@ export class Game {
     for (const m of Z.mines) { const y = Math.max(.02, F.floor(m.x, m.z)); M.put(m.x, y, m.z, q0, .22, .22, 0, .04, m.team ? [1, .35, .25] : [.25, .7, 1], .6); }
     if (B.objective) {
       const O = B.objective, y = Math.max(.02, F.floor(O.x, O.z));
-      const col = O.owner === 0 ? [.3, .72, 1] : O.owner === 1 ? [1, .35, .27] : O.contested ? [1, .7, .3] : [.95, .95, .9];
+      const col = O.owner === 0 ? [.3, .72, 1] : O.owner === 1 ? [1, .35, .27] : O.contested ? [1, .65, .23] : [1, .82, .4];
       M.put(O.x, y, O.z, q0, O.r, O.r, 0, .06, col, .42);
     }
   }

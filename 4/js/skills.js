@@ -9,6 +9,11 @@ export const SKILL_CHARGES = {
   smoke: 3,
   precision: 1, cluster: 1, ew: 1, recon: 1, mine: 1, repair: 1,
 };
+// Absolute ceiling per skill per battle for a side (roguelite charge cards can never exceed these).
+export const CHARGE_MAX = {
+  airstrike: 4, smoke: 6, precision: 3, cluster: 3, ew: 3, recon: 3, mine: 3, repair: 3,
+};
+const fxOf = (B, team) => (team === 0 ? (B.rules?.skillFx || null) : null);
 // aim: 'line' (drag across the table), 'point' (tap), 'enemy' (tap an enemy unit), 'ally' (tap a friendly unit)
 export const SKILLS = [
   { id: 'airstrike', name: '空袭',       short: '空袭', charges: 2, aim: 'line',  clue: '划线呼叫战机俯冲轰炸（2 次）',   key: '1', icon: 'jet' },
@@ -46,9 +51,9 @@ export function refreshZones(B, dt) {
     const L = B.zones[k];
     for (let i = L.length - 1; i >= 0; i--) { L[i].t -= dt; if (L[i].t <= 0) L.splice(i, 1); }
   }
-  for (const u of B.units) { u.jammed = false; u.spotted = false; }
+  for (const u of B.units) { u.jammed = false; u.spotted = false; u.spottedMul = 1.18; }
   for (const z of B.zones.jam) for (const u of B.units) if (u.alive && u.team !== z.team && Math.hypot(u.x - z.x, u.z - z.z) < z.r) u.jammed = true;
-  for (const z of B.zones.recon) for (const u of B.units) if (u.alive && u.team !== z.team && Math.hypot(u.x - z.x, u.z - z.z) < z.r) u.spotted = true;
+  for (const z of B.zones.recon) for (const u of B.units) if (u.alive && u.team !== z.team && Math.hypot(u.x - z.x, u.z - z.z) < z.r) { u.spotted = true; u.spottedMul = Math.max(u.spottedMul || 1.18, z.mul || 1.18); }
   // anti-tank mines (armed only after prep ends; never hurt the laying side)
   for (let i = B.zones.mines.length - 1; i >= 0; i--) {
     const m = B.zones.mines[i]; m.armed -= dt; m.t -= dt;
@@ -60,7 +65,7 @@ export function refreshZones(B, dt) {
       B.zones.mines.splice(i, 1);
       const y = B.f.ground(m.x, m.z) + .1;
       B.emit('mine', { x: m.x, y, z: m.z, team: m.team });
-      B.splash(m.x, y, m.z, 1.35, 42, null, -1);
+      B.splash(m.x, y, m.z, 1.35, m.dmg || 42, null, -1);
       B.queue.push({ t: .12, f: () => B.emit('impact', { x: m.x, y, z: m.z, n: [0, 1, 0], kind: 'bomb', big: 1, on: 'table' }) });
     }
   }
@@ -81,7 +86,7 @@ export function useSkill(B, team, id, aim = {}) {
   if (B.zones.jam.some(z => z.team !== team && Math.hypot((aim.x ?? 0) - z.x, (aim.z ?? 0) - z.z) < z.r))
     return { ok: false, reason: 'jammed' };
 
-  const r = B.rand, f = B.f;
+  const r = B.rand, f = B.f, fx = fxOf(B, team);
   const spend = () => { B.charges[team][id]--; };
   const ground = (x, z) => Math.max(.02, f.ground(x, z));
 
@@ -94,7 +99,7 @@ export function useSkill(B, team, id, aim = {}) {
     const y = src.y + .5 * src.T.size, a = Math.atan2(t.z - src.z, t.x - src.x);
     B.shots.push({ id: B.nextId(), kind: 'missile', guided: 1, x: src.x, y, z: src.z,
       vx: Math.cos(a) * 3, vy: 3.4, vz: Math.sin(a) * 3, g: 0, v: 8.5,
-      tgt: t, tx: t.x, tz: t.z, ty: B.mid(t), dmg: 62, splash: .9, team, by: src, life: 7, age: 0, jammed: t.jammed });
+      tgt: t, tx: t.x, tz: t.z, ty: B.mid(t), dmg: 62 * (fx?.precisionDmg || 1), splash: .9 * (fx?.precisionSplash || 1), team, by: src, life: 7, age: 0, jammed: t.jammed });
     B.emit('launch', { u: src, x: src.x, y, z: src.z, missile: 1, guided: 1 });
     B.emit('skill', { id, team, x: t.x, y: B.mid(t), z: t.z, target: t });
     return { ok: true };
@@ -105,12 +110,13 @@ export function useSkill(B, team, id, aim = {}) {
     spend(); B.emit('skill', { id, team, x, y: ground(x, z), z });
     B.queue.push({ t: .85, f: () => {
       B.emit('cluster', { x, y: ground(x, z) + 6.5, z, team });
-      for (let k = 0; k < 8; k++) {
-        const ang = k / 8 * 6.283 + r() * .45, rad = Math.sqrt(r()) * 2.1;
+      const N = Math.min(16, 8 + Math.round(fx?.clusterCount || 0)), cd = fx?.clusterDmg || 1;
+      for (let k = 0; k < N; k++) {
+        const ang = k / N * 6.283 + r() * .45, rad = Math.sqrt(r()) * 2.1;
         const tx = x + Math.cos(ang) * rad, tz = z + Math.sin(ang) * rad, T = .62 + r() * .22, y0 = 6.5;
         B.shots.push({ id: B.nextId(), kind: 'bomb', cluster: 1, x: tx + (r() - .5) * .5, y: y0, z: tz + (r() - .5) * .5,
           vx: (tx - x) / T * .15, vz: (tz - z) / T * .15, vy: -(y0 - ground(tx, tz)) / T + .5 * 4.2 * T,
-          g: 4.2, dmg: 17, splash: .62, big: 0, team, by: null, life: 3 });
+          g: 4.2, dmg: 17 * cd, splash: .62, big: 0, team, by: null, life: 3 });
       }
     } });
     return { ok: true };
@@ -119,13 +125,13 @@ export function useSkill(B, team, id, aim = {}) {
   if (id === 'smoke' || id === 'ew' || id === 'recon' || id === 'mine') {
     const x = aim.x, z = aim.z; if (x == null) return { ok: false, reason: 'target' };
     spend();
-    if (id === 'smoke') { B.zones.smoke.push({ x, z, r: 2.35, t: SMOKE_TIME, team }); B.emit('skill', { id, team, x, y: ground(x, z), z, r: 2.35 }); }
-    if (id === 'ew')    { B.zones.jam.push({ x, z, r: 3.5, t: 8, team }); B.emit('skill', { id, team, x, y: ground(x, z), z, r: 3.5 }); }
-    if (id === 'recon') { B.zones.recon.push({ x, z, r: 4.0, t: 11, team }); B.emit('skill', { id, team, x, y: ground(x, z), z, r: 4.0 }); }
+    if (id === 'smoke') { const sr = Math.min(3.2, 2.35 + (fx?.smokeRadius || 0)), st = Math.min(30, SMOKE_TIME + (fx?.smokeTime || 0)); B.zones.smoke.push({ x, z, r: sr, t: st, team }); B.emit('skill', { id, team, x, y: ground(x, z), z, r: sr, time: st }); }
+    if (id === 'ew')    { const et = Math.min(14, 8 + (fx?.ewTime || 0)); B.zones.jam.push({ x, z, r: 3.5, t: et, team }); B.emit('skill', { id, team, x, y: ground(x, z), z, r: 3.5, time: et }); }
+    if (id === 'recon') { B.zones.recon.push({ x, z, r: 4.0, t: 11, team, mul: Math.min(1.34, 1.18 + (fx?.reconBonus || 0)) }); B.emit('skill', { id, team, x, y: ground(x, z), z, r: 4.0 }); }
     if (id === 'mine') {
-      const arm = B.phase === 'prep' ? .7 + Math.max(0, B.prep) : .7;
-      for (let k = 0; k < 3; k++) {
-        const a = k / 3 * 6.283 + r() * .5, d = .55 + r() * 1.1, mx = x + Math.cos(a) * d, mz = z + Math.sin(a) * d;
+      const arm = B.phase === 'prep' ? .7 + Math.max(0, B.prep) : .7, nMine = Math.min(5, 3 + Math.round(fx?.mineCount || 0));
+      for (let k = 0; k < nMine; k++) {
+        const a = k / nMine * 6.283 + r() * .5, d = .55 + r() * 1.1, mx = x + Math.cos(a) * d, mz = z + Math.sin(a) * d;
         if (f.open(mx, mz, .3)) B.zones.mines.push({ x: mx, z: mz, team, armed: arm, t: 60 });
       }
       B.emit('skill', { id, team, x, y: ground(x, z), z });
@@ -137,7 +143,7 @@ export function useSkill(B, team, id, aim = {}) {
     const t = aim.target;
     if (!t || !t.alive || t.team !== team) return { ok: false, reason: 'target' };
     spend();
-    t.hp = Math.min(t.max, t.hp + t.max * .4); t.repairFx = B.t + 2.4;
+    t.hp = Math.min(t.max, t.hp + t.max * Math.min(.64, .4 + (fx?.repairHeal || 0))); t.repairFx = B.t + 2.4;
     B.emit('skill', { id, team, x: t.x, y: B.mid(t), z: t.z, target: t });
     return { ok: true };
   }
@@ -145,13 +151,13 @@ export function useSkill(B, team, id, aim = {}) {
 }
 
 /** Scenario-placed minefield during pre-battle deployment (does not consume skill charges). */
-export function preplaceMines(B, team, x, z) {
+export function preplaceMines(B, team, x, z, countOverride = null) {
   const center = B.f.open(x, z, .3) ? [x, z] : B.f.nearestOpen(x, z, .3, 3.5);
   if (!center) return false;
-  const r = B.rand, arm = .7 + Math.max(0, B.prep), y = Math.max(.02, B.f.ground(center[0], center[1]));
+  const r = B.rand, arm = .7 + Math.max(0, B.prep), y = Math.max(.02, B.f.ground(center[0], center[1])), nLay = countOverride ?? Math.min(5, 3 + (team === 0 ? Math.round(B.rules?.skillFx?.mineCount || 0) : 0));
   let n = 0;
-  for (let k = 0; k < 3; k++) {
-    const a = k / 3 * 6.283 + r() * .5, d = .55 + r() * 1.1, mx = center[0] + Math.cos(a) * d, mz = center[1] + Math.sin(a) * d;
+  for (let k = 0; k < nLay; k++) {
+    const a = k / nLay * 6.283 + r() * .5, d = .55 + r() * 1.1, mx = center[0] + Math.cos(a) * d, mz = center[1] + Math.sin(a) * d;
     const s = B.f.open(mx, mz, .3) ? [mx, mz] : B.f.nearestOpen(mx, mz, .3, 2.0);
     if (s) { B.zones.mines.push({ x: s[0], z: s[1], team, armed: arm, t: 60 }); n++; }
   }
