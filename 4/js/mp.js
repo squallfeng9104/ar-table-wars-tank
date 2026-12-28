@@ -799,7 +799,11 @@ function bindMpInput() {
     if (!MP.active || e.target !== cv && isBlockingUi(e.target)) return;
     e.stopImmediatePropagation();
     const isMouse = e.pointerType === 'mouse';
-    if (isMouse && e.button === 2) { if (MP.aimSkill) setMpAim(null); return; }
+    if (isMouse && (e.button === 2 || e.button === 1)) {
+      e.preventDefault(); try { cv.setPointerCapture?.(e.pointerId); } catch { }
+      MP.pointers.clear(); MP.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, b: e.button, t: performance.now() });
+      MP.ptrMode = 'rpan'; return;
+    }
     if (isMouse && e.button !== 0) return;
     try { cv.setPointerCapture?.(e.pointerId); } catch { }
     MP.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: performance.now() });
@@ -827,6 +831,7 @@ function bindMpInput() {
     const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
     const far = Math.hypot(p.x - p.x0, p.y - p.y0) > 11, o = MP.demo?.orb;
     if (!o) return;
+    if (MP.ptrMode === 'rpan') { MP.demo.pan(dx / innerWidth * 1.8, dy / innerHeight * 1.8); return; }
     if (MP.pointers.size === 2 || MP.ptrMode === 'pinch') { if (MP.pointers.size !== 2) return; const [a, b] = [...MP.pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (MP.pinch) MP.demo.zoom(MP.pinch / Math.max(1, d)); MP.pinch = d; MP.demo.pan(dx / innerWidth / 2, dy / innerHeight / 2); MP.ptrMode = 'pinch'; return; }
     if (MP.ptrMode === 'aim' && MP.aim0) { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight); if (q) MP.tw.game.setAim(computeLineAim(MP.aim0, q)); return; }
     // While aiming a point/target skill, never convert a click into camera orbit (which used to swallow skill casts)
@@ -838,6 +843,7 @@ function bindMpInput() {
     if (!MP.active || !MP.pointers.has(e.pointerId)) return;
     e.stopImmediatePropagation();
     const p = MP.pointers.get(e.pointerId); MP.pointers.delete(e.pointerId);
+    if (MP.ptrMode === 'rpan') { const shortRight = e.type === 'pointerup' && (p.b ?? 2) === 2 && Math.hypot(p.x - p.x0, p.y - p.y0) < 6; if (!MP.pointers.size) MP.ptrMode = null; if (shortRight && MP.aimSkill) setMpAim(null); return; }
     if (MP.ptrMode === 'pinch') { if (!MP.pointers.size) MP.ptrMode = null; return; }
     if (MP.ptrMode === 'aim') {
       if (e.type === 'pointerup' && MP.aim0) { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight) || MP.aim0; const aim = computeLineAim(MP.aim0, q); issueCmd({ k: 'skill', id: MP.aimSkill, ...aim }); }
