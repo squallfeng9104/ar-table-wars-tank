@@ -30,7 +30,7 @@ export const fmt = (tpl, vars = {}) => String(tpl ?? '').replace(/\{(\w+)\}/g, (
 
 export const UI = {
   zh: {
-    titleHtml: '餐桌<br>坦克战', levelEntry: '关卡战役', campaignTitle: '关卡战役', langBtn: 'EN', langAria: '切换到英文',
+    titleHtml: '餐桌<br>坦克战', levelEntry: '关卡战役', mpEntry: '联机对战', spEntry: '单机 / 战役', campaignTitle: '关卡战役', langBtn: 'EN', langAria: '切换到英文',
     play: '在我的餐桌上开战', virtual: '不开启摄像头游玩', here1: '开始游戏', sub: '你的蓝色坦克对抗红色敌军。消灭所有红色坦克即可获胜。',
     qr: '想在自己的餐桌上开战？用手机摄像头对准这里。', you: '我方', foes: '敌方', copy: '复制链接', copied: '已复制',
     load: '加载中', credits: '制作信息', camera: '正在开启摄像头', find: '将摄像头对准桌面', move: '缓慢移动手机，环绕桌面', more: '再多展示一点，绕到桌面的另一侧', ready: '桌面已就绪', down: '将手机向下倾斜，对准桌面', slower: '再慢一点', done: '开始战斗', build: '正在构建战场',
@@ -72,7 +72,7 @@ export const UI = {
     setupTitleLevel: '第 {no} 关 · {name}', actLive: '交替 {g}', resLine: '{n} {left} · 用时 {t} 秒', levelEntryFmt: '关卡战役 · {n} 关',
   },
   en: {
-    titleHtml: 'TABLE<br>WARS', levelEntry: 'Campaign Levels', campaignTitle: 'Campaign', langBtn: '中文', langAria: 'Switch to Chinese',
+    titleHtml: 'TABLE<br>WARS', levelEntry: 'Campaign Levels', mpEntry: 'Multiplayer', spEntry: 'Solo / Campaign', campaignTitle: 'Campaign', langBtn: '中文', langAria: 'Switch to Chinese',
     play: 'Play on my table', virtual: 'Play without camera', here1: 'Play here', sub: 'Your blue armour against the red army. Wipe them out or complete the objective to win.',
     qr: 'To play on your own table, point your phone camera here.', you: 'You', foes: 'Enemy', copy: 'Copy link', copied: 'Copied',
     load: 'Loading', credits: 'Credits', camera: 'Starting camera', find: 'Point camera at the table', move: 'Move slowly around the table', more: 'A bit more — show the other side', ready: 'Table ready', down: 'Tilt phone down at the table', slower: 'A little slower', done: 'Start battle', build: 'Building battlefield',
