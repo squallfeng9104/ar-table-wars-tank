@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { Game } from './game.js';
 import { Field } from './field.js';
 import { fairAsync } from './fair.js'; import { TANKS, TYPES, balanceArmy, rng } from './battle.js';
-import { SKILLS, BY_ID, SKILL_CHARGES, SMOKE_TIME } from './skills.js';
+import { SKILLS, BY_ID, SKILL_CHARGES, CHARGE_MAX, SMOKE_TIME } from './skills.js';
 import { LEVELS, BY_LEVEL_ID, MAX_STARS, loadProgress, totalStars, isUnlocked, recordClear, rateLevel, enemyArmy, resetProgress } from './levels.js';
 import { UI, UNIT_NAMES, SKILL_I18N, getLang, setLang, fmt, registerData } from './i18n.js';
 import { MAPS, getMap, mapLabel as mapNameOf } from './maps.js';
@@ -57,6 +57,7 @@ function speak() {
   if ($('#levelBrief')?.classList.contains('on') && briefLevel) openBrief(briefLevel);
   if ($('#setup')?.classList.contains('on')) renderSetup();
   if ($('#perkDraft')?.classList.contains('on') && draftState) renderPerkDraft();
+  if ($('#codex')?.classList.contains('on')) renderCodex();
   if (game?.battle) hudTactical();
 }
 registerData({ SKILLS, LEVELS });
@@ -634,6 +635,49 @@ $('#runDetail').onclick = () => { const lines = runSummaryLines(run, LANG, 24); 
 $('#lvClaim').onclick = () => { openDraft(); };
 $('#perkReroll').onclick = () => rerollDraft();
 $('#perkLater').onclick = () => { $('#perkDraft').classList.remove('on'); };
+// ---------- field manual: skills & tank specs ----------
+let codexTab = 'skills';
+const CODEX_AIM = { line: 'codexAim_line', point: 'codexAim_point', enemy: 'codexAim_enemy', ally: 'codexAim_ally' };
+function codexWeapon(g, isAlt = false) {
+  if (!g) return '';
+  const label = `${T[isAlt ? 'codexAlt' : 'codexGun']}${LANG === 'zh' ? '：' : ': '}${T['codexKind_' + g.kind] || g.kind}`;
+  const parts = [];
+  if (g.dmg != null) parts.push(`${T.codexDmg} ${g.dmg}`);
+  if (g.dps != null) parts.push(`${T.codexDps} ${g.dps}`);
+  if (g.n > 1) parts.push(`${T.codexSalvo} ×${g.n}`);
+  if (g.reload != null) parts.push(`${T.codexReload} ${g.reload}s`);
+  if (g.splash) parts.push(`${T.codexSplash} ${g.splash}`);
+  if (g.air) parts.push(`${T.codexAir} ×${g.air}`);
+  return `<div class="cWeapon">${label}${parts.length ? ' · ' + parts.join(' · ') : ''}</div>`;
+}
+function renderCodex() {
+  const box = $('#codexList'); if (!box) return;
+  for (const b of document.querySelectorAll('#codex .cTabs .chip')) b.classList.toggle('on', b.dataset.tab === codexTab);
+  if (codexTab === 'skills') {
+    const B = game?.battle;
+    box.innerHTML = SKILLS.map(s => {
+      const left = B?.charges?.[0]?.[s.id] ?? SKILL_CHARGES[s.id];
+      const cap = CHARGE_MAX[s.id] ?? SKILL_CHARGES[s.id];
+      return `<div class="cItem"><div class="cTop"><span class="cKey">${s.key || ''}</span><span class="cName">${s.name}</span><span class="cBadge">${T.codexCharges} ×${left} · ${T.codexCap} ${cap}</span></div>`
+        + `<div class="cDesc">${s.clue || ''}</div>`
+        + `<div class="cStats">${T[CODEX_AIM[s.aim]] || s.aim} · ${T.codexKey} ${s.key || '-'}</div></div>`;
+    }).join('');
+  } else {
+    box.innerHTML = Object.entries(TYPES).map(([id, u]) => {
+      const tag = u.air ? T.codexAirborne : (u.gun?.air ? T.codexAntiAir : '');
+      const arm = u.arm ? `${T.codexArmor} ${u.arm.map(v => v.toFixed(2) + '×').join(' / ')}` : '';
+      return `<div class="cItem"><div class="cTop"><span class="cName">${UNAME[id] || u.name || id}</span><span class="cBadge">${T.codexCost} ${u.cost}${tag ? ' · ' + tag : ''}</span></div>`
+        + `<div class="cStats">${T.codexHp} ${u.hp} · ${T.codexSpeed} ${u.speed} · ${T.codexRange} ${u.range[0]}–${u.range[1]}</div>`
+        + (arm ? `<div class="cStats">${arm}</div>` : '')
+        + codexWeapon(u.gun) + codexWeapon(u.alt, true) + '</div>';
+    }).join('');
+  }
+}
+const openCodex = tab => { if (tab) codexTab = tab; $('#codex').classList.add('on'); renderCodex(); };
+$('#codexEntry').onclick = () => openCodex();
+$('#codexClose').onclick = () => $('#codex').classList.remove('on');
+$('#codex .shade').onclick = () => $('#codex').classList.remove('on');
+for (const b of document.querySelectorAll('#codex .cTabs .chip')) b.onclick = () => { codexTab = b.dataset.tab; renderCodex(); };
 speak();
 canvas.addEventListener('webglcontextlost', () => panel(T.gone, '', [[T.retry, () => location.reload(), 'main']]));   // the phone took the graphics away: pictures are not kept twice, so start again
 document.addEventListener('visibilitychange', () => { if (document.hidden) { audio.quiet(); ar?.pause?.(); } else { last = performance.now(); ar?.resume?.(); audio.ctx?.resume?.(); } });
@@ -642,7 +686,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { aud
 (async () => {
   try {
     resize(); const bar = $('#bar'); const [m, f] = await Promise.all([loadModels(BASE + 'models/', renderer, k => bar.style.setProperty('--k', k * .9)), loadFx(BASE + 'fx/')]); lib = m; fxData = f; game = new Game({ renderer, lib, fxData, audio, onEvent }); resize(); bar.style.setProperty('--k', 1);
-    window.tw = { get game() { return game; }, plan, goHome, get demoMode() { return demoMode; }, finishLevelSafe: (B, e) => { if (activeLevel) finishLevel(B || game.battle, e); }, cancelPendingFlow: () => { homeSeq++; }, beginFreeMode: () => { homeSeq++; activeLevel = null; levelStats = null; demoMode = false; setup.needed = false; paused = false; }, get ar() { return ar; }, get state() { return state; }, show, resize, tick, toast, hudTactical, stopAr, tap, pickSkill, setAr: v => { ar = v; }, setSurface: (v, tank) => { surface = v; if (tank) game.setSurface(v, tank); }, setDemoMode: v => { demoMode = v; }, setPaused: v => { paused = v; }, get base() { return BASE; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap };
+    window.tw = { get game() { return game; }, plan, goHome, get demoMode() { return demoMode; }, finishLevelSafe: (B, e) => { if (activeLevel) finishLevel(B || game.battle, e); }, cancelPendingFlow: () => { homeSeq++; }, beginFreeMode: () => { homeSeq++; activeLevel = null; levelStats = null; demoMode = false; setup.needed = false; paused = false; }, get ar() { return ar; }, get state() { return state; }, show, resize, tick, toast, hudTactical, stopAr, tap, pickSkill, setAr: v => { ar = v; }, setSurface: (v, tank) => { surface = v; if (tank) game.setSurface(v, tank); }, setDemoMode: v => { demoMode = v; }, setPaused: v => { paused = v; }, get base() { return BASE; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap, openCodex, renderCodex };
     if (!window.TW_MP) import('./hero.js').then(m => m.initHero?.()).catch(e => console.warn('hero mode unavailable', e));
     if (TEST) { show('home'); window.twReady = true; return; } demoMode = true; await virtual(false); show('home'); if (TOUCH) setTimeout(() => import('./ar.js').then(m => m.preload({ base: BASE, model: false })).catch(e => console.warn('preload', e?.message)), 1500); try { if (sessionStorage.getItem(MARK)) { sessionStorage.removeItem(MARK); toast(T.allowed, 'msg', 6000); } } catch { }
   } catch (e) { console.error(e); panel(T.fail, String(e?.message || e).slice(0, 200), [[T.retry, () => location.reload(), 'main']]); }

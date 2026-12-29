@@ -161,3 +161,21 @@
   @media (min-width: 760px) { .modal { align-items: center; } h1 { font-size: 104px; } #homeUi, #result { padding-left: 44px; padding-bottom: 40px; } }
   @media (max-height: 520px) and (orientation: landscape) { h1 { font-size: 26vh; } #sub { margin-top: 6px; font-size: 15px; max-width: none; } #qr { display: none; } #homeUi { padding-top: calc(var(--st) + 16px); padding-bottom: calc(var(--sb) + 14px); } #homeUi .acts { grid-template-columns: 1fr 1fr; max-width: 560px; } #homeUi .link { min-height: 32px; padding: 4px 2px; } .modal { align-items: center; } .card { margin-bottom: 0; max-height: calc(100% - 20px); } #result .acts { grid-template-columns: 1fr 1fr; max-width: 560px; } #toast { bottom: calc(var(--sb) + 84px); } #scanUi, #findUi { padding-bottom: calc(var(--sb) + 14px); } }
   @media (prefers-reduced-motion: reduce) { *, *::after { transition-duration: .01s !important; } }
+
+  #codex .card { width: min(100% - 20px, 520px); padding: 20px; }
+  #codex .langPill { float: right; margin: 0 0 6px 12px; }
+  #codex .sub { margin: 6px 0 12px; font-size: 12px; line-height: 1.45; color: var(--dim); }
+  #codex .cTabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  #codex .cTabs .chip { min-height: 36px; padding: 8px 10px; font-size: 13px; }
+  #codex .cList { display: grid; gap: 8px; max-height: min(56vh, 460px); overflow: auto; padding-right: 2px; }
+  #codex .cItem { padding: 11px 12px; border-radius: 13px; background: rgba(255, 255, 255, .07); border: 1px solid var(--line); border-left: 3px solid var(--blue); }
+  #codex .cTop { display: flex; align-items: center; gap: 8px; }
+  #codex .cKey { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: rgba(91, 184, 255, .2); color: #8fd0ff; font: 800 11px/1 ui-monospace, Consolas, monospace; }
+  #codex .cName { font-size: 14px; font-weight: 800; }
+  #codex .cBadge { margin-left: auto; font-size: 11px; font-weight: 800; color: var(--amber); background: rgba(255, 179, 71, .16); padding: 3px 8px; border-radius: 7px; white-space: nowrap; }
+  #codex .cDesc { margin-top: 5px; font-size: 11.5px; line-height: 1.45; color: var(--dim); }
+  #codex .cStats { margin-top: 5px; font-size: 11px; line-height: 1.5; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #codex .cWeapon { margin-top: 3px; font-size: 11px; line-height: 1.45; color: var(--ink); opacity: .9; font-variant-numeric: tabular-nums; }
+  #codex .cTip { margin: 10px 0 12px; padding: 8px 10px; border-radius: 9px; background: rgba(255, 255, 255, .05); font-size: 10.5px; line-height: 1.45; color: var(--dim); }
+  #codex .acts .btn { min-height: 44px; padding: 10px; font-size: 14px; }
+  html[lang=en] #codex .cDesc, html[lang=en] #codex .cStats, html[lang=en] #codex .cWeapon { font-size: 10.5px; }
