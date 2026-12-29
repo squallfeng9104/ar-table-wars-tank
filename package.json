@@ -1,0 +1,12 @@
+{
+  "name": "ar-table-wars-tank",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Table Wars — 策略 AR / 虚拟桌面坦克战（原生 HTML + ES Modules + Three.js，无构建步骤）",
+  "scripts": {
+    "start": "python -m http.server 8080 --bind 127.0.0.1",
+    "mp": "node multiplayer/server.js",
+    "check": "node --check 4/js/main.js && node --check 4/js/mp.js && node --check 4/js/battle.js && node --check multiplayer/server.js"
+  },
+  "license": "MIT"
+}
