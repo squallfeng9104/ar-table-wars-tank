@@ -154,13 +154,14 @@ export async function createDemo({ renderer, base, mapId = 'oak-classic', onStat
   }
   function draw(dt) {
     orb.idle += dt; if (orb.idle > 3 && !manual && api.drift) orb.taz += dt * .035; const k = 1 - Math.exp(-dt * 9); orb.az += (orb.taz - orb.az) * k; orb.el += (orb.tel - orb.el) * k; orb.d += (orb.td - orb.d) * k; orb.x += (orb.tx - orb.x) * k; orb.z += (orb.tz - orb.z) * k;
-    aim(orb);
+    if (api.camPose && api.camPose(cam, dt) !== false) { cam.aspect = W / HH; cam.updateProjectionMatrix(); cam.updateMatrixWorld(); }
+    else aim(orb);
     const sm = r.shadowMap.autoUpdate, tm = r.toneMapping; r.toneMapping = THREE.NoToneMapping; r.shadowMap.autoUpdate = false; if (shadowed < 2) { r.shadowMap.needsUpdate = true; shadowed++; } const ac = r.autoClear; r.autoClear = true; r.setRenderTarget(rt); r.render(scene, cam); r.setRenderTarget(null); r.autoClear = ac; r.shadowMap.autoUpdate = sm; r.toneMapping = tm;
     cam.position.toArray(f.position); cam.quaternion.toArray(f.quaternion); cam.projectionMatrix.toArray(f.projection); last = f; api.onFrame(f);
   }
   const loop = t => { if (!running) return; raf = requestAnimationFrame(loop); const dt = Math.min(.05, (t - t0) / 1000 || .016); t0 = t; draw(dt); };
   const api = {
-    kind: 'demo', virtual: true, drift: false, frameAll, env, orb, mapId, onFrame: () => { }, unitsPerMetre: 1, table: { found: true, point: [0, 0, 0], normal: [0, 1, 0] }, get frame() { return last; },
+    kind: 'demo', virtual: true, drift: false, frameAll, env, orb, mapId, camPose: null, onFrame: () => { }, unitsPerMetre: 1, table: { found: true, point: [0, 0, 0], normal: [0, 1, 0] }, get frame() { return last; },
     async start(o = {}) { running = true; manual = !!o.stepped; onStatus({ state: 'table' }); if (!manual) raf = requestAnimationFrame(loop); else draw(.016); }, async step(dt = 1 / 60) { draw(dt); return f; },
     turn(dx, dy) { orb.idle = 0; orb.taz -= dx * 3.4; orb.tel = clamp(orb.tel + dy * 2.4, .2, 1.38); }, zoom(k) { orb.idle = 0; orb.td = clamp(orb.td * k, .38, 3.8); }, pan(dx, dy) { orb.idle = 0; const c = Math.cos(orb.az), s = Math.sin(orb.az); orb.tx = clamp(orb.tx + (s * -dx - c * dy) * orb.td * -1, -TW * .42, TW * .42); orb.tz = clamp(orb.tz + (c * dx - s * dy) * orb.td * -1, -TD * .42, TD * .42); },
     hitTable() { return null; }, startScan(cb) { cb?.({ progress: 1, keyframes: 12, hint: 'done' }); }, async finishScan() { return surface; },

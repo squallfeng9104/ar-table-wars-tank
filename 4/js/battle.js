@@ -84,8 +84,11 @@ const costOf = a => a.reduce((s, t) => s + TYPES[t].cost, 0);
 
 let UID = 0;
 export class Battle {
-  constructor(field, { seed = 1, count = TANKS, drones = 2, viewer = null, human = 0, emit = () => { }, strikes = 2, army = null, hp = [1, 1], mode = 'annihilation', prep = 5, rules = null, teamCount = 2, humanTeams = null, uidBase = null, spawnAnchors = null } = {}) {
+  constructor(field, { seed = 1, count = TANKS, drones = 2, viewer = null, human = 0, emit = () => { }, strikes = 2, army = null, hp = [1, 1], mode = 'annihilation', prep = 5, rules = null, teamCount = 2, humanTeams = null, uidBase = null, spawnAnchors = null, aiSkillTeams = null } = {}) {
     if (uidBase != null) UID = uidBase;
+    this.aiSkillTeams = aiSkillTeams ? new Set(aiSkillTeams) : null;   // hero mode: AI fires skills/airstrikes for these teams too
+    this.manual = null;                                                 // legacy single manual unit { id, fwd, turn, aimX, aimY, aimZ, fire }
+    this.manualUnits = new Map();                                       // hero mode: unitId -> manual control state (supports multiple players/drones)
     this.teamCount = Math.max(2, Math.min(3, teamCount | 0));
     this.explicitHumans = Array.isArray(humanTeams);
     this.humanTeams = new Set(this.explicitHumans ? humanTeams : (human >= 0 ? [human] : []));
@@ -348,9 +351,18 @@ export class Battle {
       refreshZones(this, dt);
       this.commander();
     }
-    for (const u of units) if (u.alive) { if (!this.over && (u.think -= dt) <= 0) { u.think = .35 + this.rand() * .25; this.brain(u); } u.air ? this.fly(u, dt) : this.drive(u, dt); }
+    for (const u of units) if (u.alive) {
+      const m = this.manualOf(u);
+      if (m) { u.think = 0; if (u.air) this.manualFly(u, m, dt); else this.manualDrive(u, m, dt); continue; }
+      if (!this.over && (u.think -= dt) <= 0) { u.think = .35 + this.rand() * .25; this.brain(u); } u.air ? this.fly(u, dt) : this.drive(u, dt);
+    }
     this.collide(dt);
-    for (const u of units) if (u.alive) { if (!u.air) this.level(u, 0, dt); this.gunner(u, dt); if (!u.air) this.roofGun(u, dt); }
+    for (const u of units) if (u.alive) {
+      if (!u.air) this.level(u, 0, dt);
+      const m = this.manualOf(u);
+      if (m) this.manualGun(u, m, dt); else this.gunner(u, dt);
+      if (!u.air) this.roofGun(u, dt);
+    }
     this.fly_shots(dt); this.fly_jets(dt);
     if (!this.over) {
       this.updateObjectives(dt);
@@ -401,10 +413,10 @@ export class Battle {
         this.emit('activation', { team, group: this.activeGroup[team] });
       }
     }
-    const skillAi = this.explicitHumans ? [...this.aiTeams] : (this.human >= 0 ? [1 - this.human] : []);
+    const skillAi = this.aiSkillTeams ? [...this.aiSkillTeams] : (this.explicitHumans ? [...this.aiTeams] : (this.human >= 0 ? [1 - this.human] : []));
     for (const t of skillAi) aiSkills(this, t);
     for (let team = 0; team < this.teamCount; team++) {
-      if ((this.explicitHumans ? !this.aiTeams.has(team) : team === this.human) || (this.charges[team].airstrike || 0) <= 0 || this.t < this.nextStrike[team]) continue;
+      if ((this.aiSkillTeams ? !this.aiSkillTeams.has(team) : (this.explicitHumans ? !this.aiTeams.has(team) : team === this.human)) || (this.charges[team].airstrike || 0) <= 0 || this.t < this.nextStrike[team]) continue;
       const E = this.units.filter(u => u.alive && u.team !== team && !u.air); if (E.length < 2) { this.nextStrike[team] = 1e9; continue; }
       let best = null, bs = 0;
       for (const e of E) for (let k = 0; k < 4; k++) {
@@ -531,6 +543,87 @@ export class Battle {
   go(u, x, z) { const p = this.f.route(u.x, u.z, x, z, Math.max(.4, u.r + .12), this.crowd); u.goal = [x, z]; u.path = p && p.length ? p : null; u.pi = 0; u.stuck = 0; }
 
   // ---- driving ----
+  // Direct player control for one vehicle in hero mode: W/S throttle, A/D steering, muzzle converges on crosshair point.
+  manualOf(u) { return this.manualUnits?.get(u.id) || (this.manual && this.manual.id === u.id ? this.manual : null); }
+  manualDrive(u, m, dt) {
+    const T = u.T; u.path = null; u.goal = null; u.order = null;
+    const fwd = m.fwd || 0, wantV = fwd * T.speed * (fwd < 0 ? .68 : 1.25), wantW = (m.turn || 0) * T.turn * 1.15;
+    const acc = 3.2 / Math.sqrt(T.mass || 1);
+    u.v += clamp(wantV - u.v, -acc * 2.2 * dt, acc * dt); u.w += clamp(wantW - u.w, -11 * dt, 11 * dt);
+    u.acc = (u.v - (u.pv || 0)) / dt; u.pv = u.v; u.a = wrap(u.a + u.w * dt);
+    u.vx *= Math.exp(-5 * dt); u.vz *= Math.exp(-5 * dt);
+    this.place(u, u.x + (Math.cos(u.a) * u.v + u.vx) * dt, u.z + (Math.sin(u.a) * u.v + u.vz) * dt);
+  }
+  // Helicopter-style drone control: nose follows crosshair heading, W/S forward/back, A/D strafe, R/C climb/dive with terrain clearance.
+  manualFly(u, m, dt) {
+    const T = u.T, f = this.f, b = f.bounds;
+    // m.alt tracks physical y so altitude never lags behind or overshoots after key release
+    const face = m.aimYaw != null ? m.aimYaw : u.a;
+    u.a = wrap(u.a + clamp(wrap(face - u.a) * 5, -T.turn * 1.35, T.turn * 1.35) * dt);
+    u.path = null; u.goal = null; u.order = null;
+    const fwd = m.fwd || 0, st = m.strafe || 0, c = Math.cos(face), s = Math.sin(face), sp = T.speed * 1.08;
+    let wx = (c * fwd - s * st) * sp, wz = (s * fwd + c * st) * sp;
+    const wl = Math.hypot(wx, wz); if (wl > sp) { wx *= sp / wl; wz *= sp / wl; }
+    u.vx += clamp(wx - u.vx, -5.5 * dt, 5.5 * dt); u.vz += clamp(wz - u.vz, -5.5 * dt, 5.5 * dt);
+    let floor = f.solid(u.x, u.z);
+    for (let k = 1; k <= 4; k++) { const fl = f.solid(u.x + u.vx * k * .16, u.z + u.vz * k * .16); if (fl > floor) floor = fl; }
+    u.x = clamp(u.x + u.vx * dt, b.minx - .4, b.maxx + .4); u.z = clamp(u.z + u.vz * dt, b.minz - .4, b.maxz + .4);
+    const minY = Math.max(1.05, floor + .85), maxY = 5.4, climb = m.climb || 0;
+    const wantVy = climb ? climb * 2.05 : 0;
+    u.vy = (u.vy || 0) + clamp(wantVy - (u.vy || 0), -14 * dt, 14 * dt);
+    u.y += u.vy * dt;
+    if (u.y < minY) { u.y = minY; if (u.vy < 0) u.vy = 0; }
+    if (u.y > maxY) { u.y = maxY; if (u.vy > 0) u.vy = 0; }
+    m.alt = u.y;
+    u.v = Math.hypot(u.vx, u.vz); u.phase += dt;
+    const fv = u.vx * Math.cos(u.a) + u.vz * Math.sin(u.a), sv = -u.vx * Math.sin(u.a) + u.vz * Math.cos(u.a);
+    u.pitch += (-fv * .065 - u.pitch) * Math.min(1, dt * 6); u.roll += (sv * .08 - u.roll) * Math.min(1, dt * 6);
+  }
+  manualGun(u, m, dt) {
+    const T = u.T, g = T.gun;
+    u.cool -= dt * (u.jammed ? .8 : 1); u.cool2 -= dt;
+    if (u.beam) this.beam(u, dt);
+    // Independent manual missile salvo triggered by edge counter (altSeq); never consumes team skill charges
+    if (m.altSeq != null && m.altSeq !== (m._altDone || 0)) {
+      m._altDone = m.altSeq;
+      const alt = T.alt;
+      if (alt && u.alive && !this.over && this.phase === 'fight' && u.cool2 <= 0) {
+        u.cool2 = alt.reload;
+        const tgtObj = (m.lockTarget && m.lockTarget.alive) ? m.lockTarget : { x: m.aimX ?? u.x, y: m.aimY ?? 0, z: m.aimZ ?? u.z, alive: false, air: false };
+        for (let k = 0; k < alt.n; k++) this.queue.push({ t: k * alt.gap, f: () => u.alive && this.missile(u, alt, tgtObj, k % 2 ? .28 : -.28) });
+        this.emit('heroAlt', { u, team: u.team });
+      }
+    }
+    const mx0 = u.x, my0 = u.y + .3 * T.size, mz0 = u.z;
+    const aimX = m.aimX ?? (u.x + Math.cos(u.a) * 8), aimY = m.aimY ?? u.y, aimZ = m.aimZ ?? (u.z + Math.sin(u.a) * 8);
+    const dx = aimX - mx0, dz = aimZ - mz0, d = Math.hypot(dx, dz) || .001, tl = g.v ? d / g.v : 0;
+    const lock = (m.lockTarget && m.lockTarget.alive && m.lockTarget.team !== u.team) ? m.lockTarget : null;
+    let wantRel, wp;
+    if (u.air) {
+      const wa = wrap(Math.atan2(dz, dx) - u.a);
+      wantRel = clamp(wa, -.85, .85); wp = clamp(Math.atan2(aimY - my0, d), -1.05, .5);
+      u.tur = wrap(u.tur + clamp(wrap(wantRel - u.tur) * 10, -(T.slew || 4.5) * 1.6, (T.slew || 4.5) * 1.6) * dt);
+      u.gp += clamp((wp - u.gp) * 9, -3, 3) * dt;
+      u.aimErr = Math.abs(wrap(wantRel - u.tur)) + Math.abs(wp - u.gp) * .3;
+    } else {
+      wantRel = wrap(Math.atan2(dz, dx) - u.a);
+      wp = g.kind === 'rocket' ? clamp(.22 + d * .012, .2, .42) : Math.atan2(aimY - my0 + (g.kind === 'shell' ? .5 * G * tl * tl : 0), d);
+      const e = wrap(wantRel - u.tur), sl = T.slew * 1.55 * (u.jammed ? .5 : 1);
+      u.tur = wrap(u.tur + clamp(e * 8, -sl, sl) * dt);
+      u.gp += clamp((clamp(wp, -.16, .62) - u.gp) * 8, -1.35, 1.35) * dt;
+      u.aimErr = Math.abs(wrap(wantRel - u.tur));
+    }
+    if (!m.fire || this.over || this.phase !== 'fight' || u.cool > 0 || u.beam) return;
+    if (g.kind === 'missile') {
+      u.cool = g.reload * (.85 + this.rand() * .3);
+      const tgtObj = lock || { x: aimX, y: aimY, z: aimZ, alive: false, air: false };
+      for (let k = 0; k < g.n; k++) this.queue.push({ t: k * g.gap, f: () => u.alive && this.missile(u, g, tgtObj, k % 2 ? .3 : -.3) });
+      this.emit('burst', { u, g });
+      return;
+    }
+    const pt = { x: aimX, y: aimY, z: aimZ, alive: false, air: false };
+    const keep = u.tgt; u.tgt = null; this.shoot(u, g, pt); u.tgt = keep;
+  }
   drive(u, dt) {
     const f = this.f, T = u.T; let wantV = 0, wantW = 0;
     if (u.path) {
@@ -664,15 +757,15 @@ export class Battle {
         this.shots.push({ id: ++UID, kind: 'rocket', x, y, z, vx: (sx - x) / T, vz: (sz - z) / T, vy: (0 - y) / T + .5 * 5.2 * T, g: 5.2, dmg: g.dmg, splash: g.splash, team: u.team, by: u, life: 5 }); u.vp += .5; u.recoil = .6; this.emit('launch', { u, x, y, z, k });
       } });
     } else if (g.kind === 'missile') { for (let k = 0; k < g.n; k++) this.queue.push({ t: k * g.gap, f: () => u.alive && this.missile(u, g, u.tgt || t, k % 2 ? .3 : -.3) }); }
-    else if (g.kind === 'beam') { u.beam = { t: g.time, T: g.time, tgt: t, B: null }; this.emit('beam', { u, time: g.time }); }
+    else if (g.kind === 'beam') { u.beam = { t: g.time, T: g.time, tgt: t, tx: t?.x, ty: t?.y, tz: t?.z, B: null }; this.emit('beam', { u, time: g.time }); }
   }
   missile(u, g, t, side) {
     if (!t) return; const [x, y, z] = this.muzzle(u, side * u.T.size * .6), a = u.a + u.tur + side * .5;
-    this.shots.push({ id: ++UID, kind: 'missile', x, y, z, vx: Math.cos(a) * g.v * .5, vy: u.air ? -.2 : 2.2, vz: Math.sin(a) * g.v * .5, g: 0, v: g.v, tgt: t, tx: t.x, tz: t.z, dmg: g.dmg, splash: g.splash, team: u.team, by: u, life: 4.5, age: 0 }); this.emit('launch', { u, x, y, z, missile: 1 });
+    this.shots.push({ id: ++UID, kind: 'missile', x, y, z, vx: Math.cos(a) * g.v * .5, vy: u.air ? -.2 : 2.2, vz: Math.sin(a) * g.v * .5, g: 0, v: g.v, tgt: t, tx: t.x, ty: t.y, tz: t.z, dmg: g.dmg, splash: g.splash, team: u.team, by: u, life: 4.5, age: 0 }); this.emit('launch', { u, x, y, z, missile: 1 });
   }
   beam(u, dt) {
     const b = u.beam, g = u.T.gun; b.t -= dt; if (b.t <= 0 || !u.alive) { u.beam = null; return; }
-    const a = u.a + u.tur, t = b.tgt, d0 = t.alive ? Math.hypot(t.x - u.x, t.z - u.z) : 8, p = t.alive ? Math.atan2(this.mid(t) - this.eye(u), d0) : u.gp, [x, y, z] = this.muzzle(u), L = 13, dx = Math.cos(a) * Math.cos(p), dy = Math.sin(p), dz = Math.sin(a) * Math.cos(p);
+    const a = u.a + u.tur, t = b.tgt, hasU = !!(t && t.alive), d0 = hasU ? Math.hypot(t.x - u.x, t.z - u.z) : (b.tx != null ? Math.hypot(b.tx - u.x, b.tz - u.z) : 8), p = hasU ? Math.atan2(this.mid(t) - this.eye(u), d0) : (b.ty != null ? Math.atan2(b.ty - this.eye(u), Math.max(.2, d0)) : u.gp), [x, y, z] = this.muzzle(u), L = 13, dx = Math.cos(a) * Math.cos(p), dy = Math.sin(p), dz = Math.sin(a) * Math.cos(p);
     let end = L, hit = null, n = null; const h = this.f.hit(x, y, z, x + dx * L, y + dy * L, z + dz * L); if (h) { end = h.t * L; n = h; }
     for (const e of this.victims()) { if (!e.alive || e === u || e.team === u.team) continue; const k = this.ray(e, x, y, z, dx, dy, dz, end); if (k != null) { end = k; hit = e; n = null; } }
     b.x = x; b.y = y; b.z = z; b.ex = x + dx * end; b.ey = y + dy * end; b.ez = z + dz * end; b.hit = hit; b.n = n; b.dx = dx; b.dz = dz;

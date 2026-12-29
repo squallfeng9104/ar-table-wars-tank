@@ -169,10 +169,10 @@ export function preplaceMines(B, team, x, z, countOverride = null) {
 /** AI commander: spends its limited charges on the same skill set as the player. */
 export function aiSkills(B, team) {
   if (B.over || B.phase !== 'fight') return;
-  if (B.t - (B._aiSkillT || 0) < 4) return;
+  if (B.t - (B._aiSkillT?.[team] || 0) < 4) return;
   const C = B.charges[team];
   if (!C.cluster && !C.precision && !C.smoke && !C.ew && !C.recon && !C.mine) return;
-  B._aiSkillT = B.t;
+  (B._aiSkillT ||= [])[team] = B.t;
   const foes = B.units.filter(u => u.alive && u.team !== team);
   const mine = B.units.filter(u => u.alive && u.team === team && !u.air);
   if (!foes.length || !mine.length) return;

@@ -26,9 +26,10 @@ const newCode = () => {
   while (rooms.has(s)); return s;
 };
 const sortedMembers = r => [...r.members.values()].sort((a, b) => a.seat - b.seat);
+const HERO_TYPES_OK = new Set(['segol', 'heavy', 'centauro', 'laser', 'rocket', 'flak', 'hornet', 'manta']);
 const roomInfo = r => ({
-  code: r.code, mode: r.mode, mapId: r.mapId, started: r.started, maxPlayers: MAX_PLAYERS,
-  players: sortedMembers(r).map(m => ({ seat: m.seat, name: m.name, host: m.host, team: m.team })),
+  code: r.code, mode: r.mode, hero: !!r.hero, mapId: r.mapId, started: r.started, maxPlayers: MAX_PLAYERS,
+  players: sortedMembers(r).map(m => ({ seat: m.seat, name: m.name, host: m.host, team: m.team, heroType: m.heroType || 'segol' })),
 });
 const broadcast = (r, msg, except = null) => {
   const txt = JSON.stringify(msg);
@@ -47,7 +48,7 @@ const server = http.createServer((req, res) => {
       let name = '房主', mode = 'pvp';
       try { const b = JSON.parse(body || '{}'); name = cleanName(b.name, '房主'); if (b.mode === 'coop') mode = 'coop'; } catch { }
       const code = newCode();
-      rooms.set(code, { code, mode, mapId: mode === 'pvp' ? 'triad-bastion' : 'crossroads', seed: (Math.random() * 1e9) | 0, started: false, members: new Map(), hostWs: null });
+      rooms.set(code, { code, mode, hero: false, mapId: mode === 'pvp' ? 'triad-bastion' : 'crossroads', seed: (Math.random() * 1e9) | 0, started: false, members: new Map(), hostWs: null });
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ code, name, mode }));
     });
@@ -96,7 +97,7 @@ wss.on('connection', (ws, req) => {
   let real = name, k = 2;
   while (r.members.has(real)) real = `${name}${k++}`;
   let seat = 0; while ([...r.members.values()].some(m => m.seat === seat)) seat++;
-  const member = { ws, name: real, seat, host: seat === 0 && r.hostWs == null, team: r.mode === 'pvp' ? seat : 0 };
+  const member = { ws, name: real, seat, host: seat === 0 && r.hostWs == null, team: r.mode === 'pvp' ? seat : 0, heroType: 'segol' };
   if (member.host) r.hostWs = ws;
   r.members.set(real, member);
   send(ws, { t: 'welcome', self: real, seat, host: member.host, room: roomInfo(r) });
@@ -108,10 +109,15 @@ wss.on('connection', (ws, req) => {
     if (!r.members.has(real) || r.members.get(real) !== member) return;
     if (d.t === 'config' && member.host && !r.started) {
       if (d.mode === 'pvp' || d.mode === 'coop') r.mode = d.mode;
+      if (typeof d.hero === 'boolean') r.hero = d.hero;
       const mp = cleanMap(d.mapId); if (mp) r.mapId = mp;
       if (d.seed != null) r.seed = (Number(d.seed) | 0) || r.seed;
       for (const m of r.members.values()) m.team = r.mode === 'pvp' ? m.seat : 0;
       broadcast(r, { t: 'config', room: roomInfo(r) });
+      return;
+    }
+    if (d.t === 'heroType' && !r.started) {
+      if (HERO_TYPES_OK.has(d.type)) { member.heroType = d.type; broadcast(r, { t: 'roster', room: roomInfo(r) }); }
       return;
     }
     if (d.t === 'start' && member.host) {
@@ -137,6 +143,28 @@ wss.on('connection', (ws, req) => {
     if (d.t === 'over' && member.host && r.started) { broadcast(r, { t: 'over', winner: d.winner, reason: d.reason, overT: d.overT }, ws); return; }
     if (d.t === 'notice' && member.host) { broadcast(r, { t: 'notice', team: d.team, kind: d.kind, text: String(d.text || '').slice(0, 120) }, ws); return; }
     if (d.t === 'ping' && member.host) { broadcast(r, { t: 'ping', team: d.team, x: d.x, z: d.z, foe: d.foe }, ws); return; }
+    // Hero-mode guest input & takeover/switch requests -> forwarded ONLY to the authoritative host, team stamped by server
+    if (d.t === 'heroIn' && !member.host) {
+      if (!r.started || !r.hero || !r.hostWs || r.hostWs.readyState !== 1 || !d.in || typeof d.in !== 'object') return;
+      const inp = d.in, num = (v, a, b, dv) => Number.isFinite(+v) ? Math.max(a, Math.min(b, +v)) : dv;
+      send(r.hostWs, { t: 'heroIn', from: real, team: r.mode === 'pvp' ? member.team : 0, input: {
+        fwd: num(inp.fwd, -1, 1, 0), turn: num(inp.turn, -1, 1, 0), strafe: num(inp.strafe, -1, 1, 0), climb: num(inp.climb, -1, 1, 0),
+        aimYaw: num(inp.aimYaw, -100, 100, 0), aimX: num(inp.aimX, -80, 80, 0), aimY: num(inp.aimY, -20, 60, 0), aimZ: num(inp.aimZ, -80, 80, 0),
+        fire: !!inp.fire, altSeq: (inp.altSeq | 0) >>> 0, lockId: (inp.lockId | 0) >>> 0,
+      } });
+      return;
+    }
+    if (d.t === 'heroReq' && !member.host) {
+      if (!r.started || !r.hero || !r.hostWs || r.hostWs.readyState !== 1) return;
+      send(r.hostWs, { t: 'heroReq', from: real, team: r.mode === 'pvp' ? member.team : 0, kind: d.kind === 'take' ? 'take' : 'switch' });
+      return;
+    }
+    // Authoritative host -> one specific member (hit/kill feedback in hero mode)
+    if (d.t === 'toPlayer' && member.host) {
+      const target = r.members.get(String(d.to || '')); if (!target || target === member) return;
+      send(target.ws, { t: 'toPlayer', msg: d.msg });
+      return;
+    }
     // Guest -> host commands. The server stamps the authenticated team so a client can never order another faction.
     if (d.t === 'cmd' && !member.host) {
       if (!r.started || !r.hostWs || r.hostWs.readyState !== 1) return;

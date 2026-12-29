@@ -9,6 +9,10 @@ import { SKILLS, BY_ID } from './skills.js';
 import { JET } from './battle.js';
 import { TEAM } from './models.js';
 import { createDemo } from './demo.js';
+import { HERO_TYPES, initHero } from './hero.js';
+
+const HERO_TYPE_NAMES = Object.fromEntries(HERO_TYPES.map(t => [t.id, t.zh]));
+const isAirHeroType = t => t === 'hornet' || t === 'manta';
 
 const $ = s => document.querySelector(s);
 const el = (tag, html, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
@@ -50,6 +54,7 @@ const MP = window.twMp = {
   hostTimer: 0, hudTimer: 0, overTimer: 0, sentOver: false, resultShown: false,
   followCam: false, selGroup: 'all', aimSkill: null, aim0: null, lastTap: { t: 0, u: null },
   pointers: new Map(), ptrMode: null, pinch: 0, name: '玩家', jetCache: new Map(), error: null,
+  heroMode: false, heroMap: {}, heroMByPlayer: {}, heroNetTimer: 0,
   get tw() { return window.tw; },
 };
 MP.refreshHud = () => syncLocalHud();
@@ -135,6 +140,13 @@ function lobby() {
           <button id="mpModeCoop" data-mode="coop">🤝 合作模式（同队打电脑）</button>
         </div>
         <div class="hint" id="mpModeHint" style="margin-bottom:10px"></div>
+        <div class="f" style="margin:6px 0 8px;padding:9px 11px;border-radius:10px;background:rgba(91,184,255,.08);border:1px solid rgba(91,184,255,.24);justify-content:flex-start">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#eaf3ff;font-weight:600;font-size:13px">
+            <input type="checkbox" id="mpHeroToggle" style="width:16px;height:16px;margin:0">
+            <span>英雄模式：每人亲自开一辆（其余坦克和双方技能全由电脑托管）</span>
+          </label>
+        </div>
+        <div class="hint" id="mpHeroTypeHint" style="margin:-2px 0 10px;display:none">在上方座位列表右侧选择你要开的坦克 / 火箭车 / 无人机。进战场后：WASD 驾驶、左键开炮、F 副炮导弹、V 换视角、Tab 换车、R/C 无人机升降。</div>
         <div class="f"><label class="hint" for="mpMap">地图</label><select id="mpMap" style="flex:1">${mapOptions()}</select></div>
         <div class="f" style="justify-content:space-between"><button class="pri" id="mpStart" disabled>开始联机战斗</button><span class="hint" id="mpStartHint"></span></div>
       </div>
@@ -206,9 +218,21 @@ function renderRoom(root) {
   const pvp = r.mode !== 'coop';
   for (let i = 0; i < 3; i++) {
     const p = r.players[i], col = pvp ? TEAM_COLOR(i) : TEAM_COLOR(0);
-    seats.append(el('div', p
-      ? `<span><i class="dot" style="background:${col}"></i>${i + 1} 号位 · ${esc(p.name)} ${p.host ? '<span class="tag">房主</span>' : ''} ${p.name === MP.self ? '<span class="tag" style="background:#3a7d5c">你</span>' : ''}</span><span class="hint" style="color:${col}">${pvp ? TEAM_NAME(i) + '阵营' : '蓝方同队'}</span>`
-      : `<span>${i + 1} 号位 · 空位</span><span class="hint">等待邀请</span>`, 'seat' + (p ? '' : ' empty')));
+    const row = el('div', p
+      ? `<span><i class="dot" style="background:${col}"></i>${i + 1} 号位 · ${esc(p.name)} ${p.host ? '<span class="tag">房主</span>' : ''} ${p.name === MP.self ? '<span class="tag" style="background:#3a7d5c">你</span>' : ''}</span><span class="rside" style="display:inline-flex;align-items:center;gap:4px"><span class="hint" style="color:${col}">${pvp ? TEAM_NAME(i) + '阵营' : '蓝方同队'}</span></span>`
+      : `<span>${i + 1} 号位 · 空位</span><span class="hint">等待邀请</span>`, 'seat' + (p ? '' : ' empty'));
+    if (r.hero && p) {
+      const sel = document.createElement('select');
+      sel.className = 'heroTypeSel'; sel.dataset.player = p.name;
+      sel.disabled = p.name !== MP.self;
+      sel.style.cssText = 'padding:4px 7px;font-size:12px';
+      for (const ht of HERO_TYPES) { const o = document.createElement('option'); o.value = ht.id; o.textContent = ht.zh; sel.appendChild(o); }
+      sel.value = HERO_TYPE_NAMES[p.heroType] ? p.heroType : 'segol';
+      sel.title = p.name === MP.self ? '选择你开局驾驶的战车或无人机' : `${p.name} 选择的车型`;
+      sel.onchange = e => send({ t: 'heroType', type: e.target.value });
+      row.querySelector('.rside').appendChild(sel);
+    }
+    seats.append(row);
   }
   root.querySelector('#mpModePvp').classList.toggle('sel', pvp);
   root.querySelector('#mpModeCoop').classList.toggle('sel', !pvp);
@@ -219,6 +243,13 @@ function renderRoom(root) {
   root.querySelector('#mpModeHint').textContent = pvp
     ? (r.players.length >= 3 ? '三方混战：蓝、红、绿三方各由一名玩家控制，各自镜头、互相争夺，最后存活的一方获胜。' : '1v1 对抗：两名玩家分别控制蓝方与红方，各自镜头、互相对战；凑满 3 人开局即自动变为三方混战。')
     : '合作模式：所有人共同指挥蓝方打电脑红方，各自控制各自的镜头（可在战斗中勾选「跟随房主镜头」）。';
+  const heroTg = root.querySelector('#mpHeroToggle');
+  if (heroTg) {
+    heroTg.checked = !!r.hero; heroTg.disabled = !MP.host;
+    heroTg.onchange = e => send({ t: 'config', hero: e.target.checked });
+  }
+  const heroHint = root.querySelector('#mpHeroTypeHint');
+  if (heroHint) heroHint.style.display = r.hero ? '' : 'none';
   const mapSel = root.querySelector('#mpMap');
   mapSel.value = r.mapId || MP.mapId;
   mapSel.disabled = !MP.host;
@@ -244,11 +275,11 @@ function renderBarText(extra = '') {
   const B = MP.tw?.game?.battle, col = TEAM_COLOR(MP.myTeam);
   const counts = B ? [0, 1, 2].slice(0, MP.teamCount).map(t => `<span style="color:${TEAM_COLOR(t)}">${TEAM_NAME(t)[0]}${B.alive(t).length}</span>`).join(' ') : '';
   b.innerHTML = `<span>房号 <b>${MP.code}</b></span><span class="mpCol"><i class="dot" style="background:${col}"></i>${MP.mode === 'coop' ? '合作蓝方' : '你控' + TEAM_NAME(MP.myTeam)}</span><span class="mpAlive">${counts}</span>${extra ? `<span>${esc(extra)}</span>` : ''}` +
-    `<button id="mpFocusOwn" title="把镜头拉回己方队伍上空">己方视角</button>` +
+    (MP.heroMode ? `<span style="color:#8fd0ff;font-weight:700">英雄座驾</span>` : `<button id="mpFocusOwn" title="把镜头拉回己方队伍上空">己方视角</button>`) +
     `<button id="mpFsBtn" title="全屏显示可避免窗口超出屏幕导致底部技能点不到">${document.fullscreenElement ? '退出全屏' : '全屏'}</button>` +
-    (MP.host ? `<button id="mpBackBtn" title="结束本局并返回准备大厅">回大厅</button>` : `<label><input type="checkbox" id="mpFollow"${MP.followCam ? ' checked' : ''}>跟随房主镜头</label>`) +
+    (MP.host ? `<button id="mpBackBtn" title="结束本局并返回准备大厅">回大厅</button>` : (!MP.heroMode ? `<label><input type="checkbox" id="mpFollow"${MP.followCam ? ' checked' : ''}>跟随房主镜头</label>` : '')) +
     `<button id="mpBarLeave">退出</button>`;
-  b.querySelector('#mpFocusOwn').onclick = () => focusOwnTeam(true);
+  b.querySelector('#mpFocusOwn') && (b.querySelector('#mpFocusOwn').onclick = () => focusOwnTeam(true));
   b.querySelector('#mpFsBtn').onclick = () => {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
     else document.documentElement.requestFullscreen?.().catch(() => MP.tw?.toast('浏览器未允许全屏，可按键盘 F11 手动切换全屏', 'msg', 2600));
@@ -259,12 +290,13 @@ function renderBarText(extra = '') {
 }
 
 function leaveMp() {
-  stopMatchTimers(); MP.active = false; MP.room = null; setMpAim(null);
+  cleanupMpHero(); stopMatchTimers(); MP.active = false; MP.room = null; setMpAim(null);
   try { MP.tw?.game?.clear?.(); MP.tw?.show('home'); } catch { }
   closeWs(); location.href = '/mp.html';
 }
 
 function stopMatchTimers() {
+  cleanupMpHero();
   clearInterval(MP.hostTimer); clearInterval(MP.hudTimer); clearTimeout(MP.overTimer);
   MP.hostTimer = 0; MP.hudTimer = 0; MP.overTimer = 0;
 }
@@ -303,6 +335,12 @@ async function onMsg(d, rootArg) {
   if (d.t === 'state') { if (!MP.host) { MP.snap = d.s; MP.snapDirty = true; } return; }
   if (d.t === 'fx') { if (!MP.host) playFx(d.k, d.e); return; }
   if (d.t === 'cmd') { if (MP.host) execCmd({ team: d.team, from: d.from, cmd: d.cmd }); return; }
+  if (d.t === 'heroIn') { if (MP.host && MP.heroMode) applyGuestHeroInput(d.from, d.team, d.input); return; }
+  if (d.t === 'heroReq') { if (MP.host && MP.heroMode) handleHeroRequest(d.from, d.kind, d.team); return; }
+  if (d.t === 'toPlayer') {
+    if (!MP.host && MP.active && d.msg?.t === 'heroEv' && d.msg.ev) window.twHero?.registerHit?.(d.msg.ev.kind === 'kill', d.msg.ev.dmg || 0);
+    return;
+  }
   if (d.t === 'notice') {
     if (d.text) MP.tw?.toast(d.text, 'msg', 2400);
     return;
@@ -310,10 +348,11 @@ async function onMsg(d, rootArg) {
   if (d.t === 'ping') { if (d.team === MP.myTeam || MP.mode === 'coop') MP.tw?.game?.ping?.(d.x, d.z, d.foe); return; }
   if (d.t === 'peer-left') {
     MP.room = d.room;
-    if (MP.host && MP.active && d.mode === 'pvp' && d.team != null) {
+    if (MP.host && MP.active && MP.heroMode) releaseHeroPlayer(d.name);
+    else if (MP.host && MP.active && d.mode === 'pvp' && d.team != null) {
       MP.tw?.game?.battle?.setTeamControl(d.team, false);
     }
-    MP.tw?.toast(`玩家 ${d.name} 离线` + (d.mode === 'pvp' && MP.active ? `，${TEAM_NAME(d.team)}改由电脑托管` : ''), 'msg', 3200);
+    MP.tw?.toast(`玩家 ${d.name} 离线` + (MP.active ? (MP.heroMode ? '，其座驾已交回电脑托管' : (d.mode === 'pvp' ? `，${TEAM_NAME(d.team)}改由电脑托管` : '，其部队改由电脑托管')) : ''), 'msg', 3200);
     return;
   }
   if (d.t === 'over') {
@@ -380,13 +419,35 @@ async function enterBattle({ mapId, seed, mode, room }) {
     G_ENV(tw.game, demo);
 
     const G = tw.game;
+    const heroOn = !!room?.hero;
+    let army = undefined;
+    if (heroOn) {
+      const baseGr = ['segol', 'laser', 'centauro', 'heavy', 'flak', 'rocket', 'segol'];
+      const baseAir = ['hornet', 'manta'];
+      const maxG = def.maxGround || 7, nAir = def.drones ?? 2;
+      const buildTeamComp = t => {
+        const gr = Array.from({ length: maxG }, (_, i) => baseGr[i % baseGr.length]);
+        const ar = Array.from({ length: Math.max(nAir, 2) }, (_, i) => baseAir[i % baseAir.length]);
+        const tPlayers = players.filter(p => (mode === 'coop' ? 0 : (p.team ?? 0)) === t);
+        let gi = 0, ai = 0;
+        for (const p of tPlayers) {
+          const ht = HERO_TYPE_NAMES[p.heroType] ? p.heroType : 'segol';
+          if (isAirHeroType(ht)) { if (ai < ar.length) ar[ai] = ht; else ar.push(ht); ai++; }
+          else { gr[gi % gr.length] = ht; gi++; }
+        }
+        return [...gr, ...ar];
+      };
+      army = teamCount === 3 ? [0, 1, 2].map(buildTeamComp) : [buildTeamComp(0), buildTeamComp(1)];
+    }
     G.start({
       seed, count: def.maxGround || 7, drones: def.drones ?? 2, viewer: [0, 0],
       human: myTeam, humanTeams, teamCount, uidBase: 100000 + (Math.abs(seed | 0) % 1000) * 100,
       mode: 'annihilation', prep: 5,
       rules: { enemyMines: 0, timeLimit: mode === 'pvp' ? 300 : 0 },
       spawnAnchors: def.spawns3 || null,
+      ...(heroOn ? { army, aiSkillTeams: Array.from({ length: teamCount }, (_, t) => t) } : {}),
     });
+    if (heroOn) G.deploy = 0.15;
     const B = G.battle;
     B.human = myTeam; // local visual ring highlight (commander AI uses humanTeams/aiTeams instead)
 
@@ -397,11 +458,12 @@ async function enterBattle({ mapId, seed, mode, room }) {
     setMpAim(null);
     tw.show('fight'); tw.hudTactical(); tw.toast(null, 'load');
     bar(); syncLocalHud(); focusOwnTeam(true);
+    if (heroOn) { setupMpHero({ G, B, mode, myTeam, teamCount, players, myP }); bar(); }
 
     patchGameOnce(G);
     if (MP.host) startHostLoop(); else MP.hostTimer = 0;
     clearInterval(MP.hudTimer);
-    MP.hudTimer = setInterval(() => { if (MP.active) { syncLocalHud(); updateBarCountsOnly(); } }, 80);
+    MP.hudTimer = setInterval(() => { if (MP.active) { if (!MP.heroMode) syncLocalHud(); else window.twHero?.refreshHud?.(); updateBarCountsOnly(); } }, 80);
     window.twMp = MP;
   } catch (e) {
     console.error('mp enterBattle failed', e);
@@ -428,17 +490,19 @@ function patchGameOnce(G) {
     if (B && !MP.host) {
       if (MP.snapDirty) { MP.snapDirty = false; applySnap(); }
       const k = 1 - Math.exp(-Math.min(dtReal, .1) * 15);
+      const myHeroId = MP.heroMode ? window.twHero?.heroId : null;
       for (const u of B.units) {
-        if (u.rx == null) continue;
+        if (u.rx == null || (MP.heroMode && u.id === myHeroId)) continue;
         u.x += (u.rx - u.x) * k; u.z += (u.rz - u.z) * k;
         if (u.ry != null) u.y += (u.ry - u.y) * k;
         if (u.ra != null) u.a += shortAngle(u.ra - u.a) * k;
         if (u.rtur != null) u.tur += shortAngle(u.rtur - u.tur) * k;
       }
+      if (MP.heroMode) window.twHero?.predictSelf?.(dtReal);
       for (const j of B.jets) if (j.rx != null) { j.x += (j.rx - j.x) * k; j.y += (j.ry - j.y) * k; j.z += (j.rz - j.z) * k; }
       for (const s of B.shots) { s.x += (s.vx || 0) * dtReal; s.y += (s.vy || 0) * dtReal; s.z += (s.vz || 0) * dtReal; }
     }
-    if (B && MP.followCam && !MP.host && MP.snap?.cam && MP.demo?.orb) Object.assign(MP.demo.orb, MP.snap.cam);
+    if (B && MP.followCam && !MP.heroMode && !MP.host && MP.snap?.cam && MP.demo?.orb) Object.assign(MP.demo.orb, MP.snap.cam);
     const step = B?.step;
     if (!MP.host && B) B.step = () => { };
     try { return origUpdate(dtReal); } finally { if (B) B.step = step; }
@@ -447,6 +511,7 @@ function patchGameOnce(G) {
   G.onEvent = (k, e) => {
     if (!MP.active) return MP.origOnEvent?.(k, e);
     if (k === 'over') { showResult(e); return; }
+    if (MP.heroMode) { if (k === 'start') MP.tw?.toast('开战！', 'msg', 1500); return; }
     if (k === 'start') { MP.tw?.toast('开战！', 'msg', 1500); MP.tw?.hudTactical?.(); return; }
     if (k === 'skill' && e?.team === MP.myTeam) {
       MP.tw?.hudTactical?.();
@@ -472,6 +537,8 @@ function packFx(k, e) {
   return o;
 }
 function playFx(k, e) {
+  if (k === 'heroSkill') { window.twHero?.onEvent?.('skill', e || {}); return; }
+  if (k === 'heroJet') { window.twHero?.onEvent?.('jet', e || {}); return; }
   const G = MP.tw?.game, B = G?.battle; if (!G || !B || !e) return;
   const byId = id => B.units.find(u => u.id === id) || { id };
   if ('u' in e && typeof e.u === 'number') e.u = byId(e.u);
@@ -493,6 +560,8 @@ function startHostLoop() {
   B.emit = (k, e) => {
     origEmit(k, e);
     if (MP.host && MP.active && !MP.fxQuiet && MP.tw.game.battle === B) {
+      if (MP.heroMode && k === 'skill' && e?.id) { window.twHero?.onEvent?.('skill', e); MP.fxQueue.push({ k: 'heroSkill', e: { id: e.id, team: e.team } }); }
+      else if (MP.heroMode && k === 'jet' && e) { window.twHero?.onEvent?.('jet', e); MP.fxQueue.push({ k: 'heroJet', e: { team: e.team } }); }
       const p = packFx(k, e); if (p) { MP.fxQueue.push({ k, e: p }); if (MP.fxQueue.length > 200) MP.fxQueue.splice(0, MP.fxQueue.length - 200); }
     }
   };
@@ -504,10 +573,12 @@ function startHostLoop() {
       t: +BB.t.toFixed(2), phase: BB.phase, prep: +(BB.prep || 0).toFixed(2),
       over: BB.over ? { winner: BB.over.winner, reason: BB.over.reason, t: BB.over.t } : null,
       c: BB.charges.map(numObj), st: BB.stance, ac: BB.activation, ag: BB.activeGroup, ai: [...BB.aiTeams],
+      hm: MP.heroMode ? MP.heroMap : null,
       z: { smoke: zoneSnap(BB.zones?.smoke), jam: zoneSnap(BB.zones?.jam), recon: zoneSnap(BB.zones?.recon), mines: (BB.zones?.mines || []).map(m => [+m.x.toFixed(2), +m.z.toFixed(2), m.team]) },
       u: BB.units.map(u => [u.id, +u.x.toFixed(3), +u.y.toFixed(3), +u.z.toFixed(3),
         +u.a.toFixed(3), +(u.tur || 0).toFixed(3), +(u.gp || 0).toFixed(3), +u.hp.toFixed(2),
-        u.alive ? 1 : 0, +(u.v || 0).toFixed(3), +(u.roll || 0).toFixed(3), +(u.pitch || 0).toFixed(3), u.air ? 1 : 0, u.type, u.team]),
+        u.alive ? 1 : 0, +(u.v || 0).toFixed(3), +(u.roll || 0).toFixed(3), +(u.pitch || 0).toFixed(3), u.air ? 1 : 0, u.type, u.team,
+        +(u.cool || 0).toFixed(2), +(u.cool2 || 0).toFixed(2), +(u.max || 0).toFixed(1)]),
       j: BB.jets.map(j => [j.id, j.team, +j.x.toFixed(2), +j.y.toFixed(2), +j.z.toFixed(2), +j.dx.toFixed(3), +j.dz.toFixed(3), +(j.bank || 0).toFixed(3), +(j.pitch || 0).toFixed(3), +(j.hp || 0).toFixed(1)]),
       sh: BB.shots.slice(0, 60).map(s => [Math.max(0, SH_KINDS.indexOf(s.kind)), s.mg ? 1 : 0, s.big ? 1 : 0, +s.x.toFixed(3), +s.y.toFixed(3), +s.z.toFixed(3), +(s.vx || 0).toFixed(3), +(s.vy || 0).toFixed(3), +(s.vz || 0).toFixed(3)]),
       fx: MP.fxQueue.splice(0, 120),
@@ -531,6 +602,7 @@ function applySnap() {
     if (fresh || Math.hypot(u.rx - u.x, u.rz - u.z) > 12) { u.x = u.rx; u.y = u.ry; u.z = u.rz; u.a = u.ra; u.tur = u.rtur; }
     u.gp = a[6]; u.hp = a[7];
     u.alive = !!a[8]; u.v = a[9]; u.roll = a[10]; u.pitch = a[11]; u.air = !!a[12];
+    if (a[15] != null) u.cool = a[15]; if (a[16] != null) u.cool2 = a[16]; if (a[17]) u.max = a[17];
     if (wasAlive && !u.alive && G.vis.has(u.id)) G.on_kill({ u, dx: 0, dz: 0, dmg: 0 });
   }
   if (Array.isArray(s.c)) for (let t = 0; t < s.c.length && B.charges[t]; t++) Object.assign(B.charges[t], s.c[t] || {});
@@ -572,6 +644,7 @@ function applySnap() {
   if (s.phase) B.phase = s.phase;
   if (s.prep != null) B.prep = s.prep;
   if (s.over) B.over = { ...(B.over || {}), ...s.over };
+  if (MP.heroMode && s.hm) { MP.heroMap = { ...s.hm }; if (s.hm[MP.self] != null) window.twHero?.setMpHeroUnit?.(s.hm[MP.self]); }
   syncLocalHud();
 }
 
@@ -584,6 +657,7 @@ function selectedOwnIds() {
 }
 
 function syncLocalHud() {
+  if (MP.heroMode) { window.twHero?.refreshHud?.(); return; }
   const tw = MP.tw, G = tw?.game, B = G?.battle; if (!B || !MP.active) return;
   const C = myCharges(B), prep = B.phase === 'prep', t = MP.myTeam;
   $('#prep')?.classList.toggle('on', prep);
@@ -761,7 +835,7 @@ function execCmd({ team, from, cmd }) {
 }
 
 // ---------- Input interception while MP match is active (main.js listeners are bypassed in capture phase) ----------
-function isOwnUi(node) { return !!node?.closest?.('#mpLobby, #mpBar'); }
+function isOwnUi(node) { return !!node?.closest?.('#mpLobby, #mpBar, #heroHud, #heroModal'); }
 function isBlockingUi(node) { return !!node?.closest?.('button, #mpBar, #mpLobby, #sheet, #panel, #result, #unitCard, #skillbar, .skills, .cmdbar'); }
 
 function handleHudButton(b) {
@@ -796,7 +870,7 @@ function bindMpInput() {
   const cv = MP.tw.renderer.domElement;
   window.addEventListener('contextmenu', e => { if (MP.active) e.preventDefault(); }, true);
   window.addEventListener('pointerdown', e => {
-    if (!MP.active || e.target !== cv && isBlockingUi(e.target)) return;
+    if (MP.heroMode || !MP.active || e.target !== cv && isBlockingUi(e.target)) return;
     e.stopImmediatePropagation();
     const isMouse = e.pointerType === 'mouse';
     if (isMouse && (e.button === 2 || e.button === 1)) {
@@ -812,7 +886,7 @@ function bindMpInput() {
     if (MP.ptrMode === 'aim') { const q = MP.tw.game.pickTable(e.clientX / innerWidth, e.clientY / innerHeight); MP.aim0 = q || null; }
   }, true);
   window.addEventListener('pointermove', e => {
-    if (!MP.active) return;
+    if (MP.heroMode || !MP.active) return;
     // Hover aim preview on canvas (no button held)
     if (!MP.pointers.has(e.pointerId)) {
       if (e.target !== cv) { if (isBlockingUi(e.target)) return; return; }
@@ -840,7 +914,7 @@ function bindMpInput() {
     MP.ptrMode = 'orbit'; MP.demo.turn(dx / innerWidth, dy / innerHeight);
   }, true);
   const up = e => {
-    if (!MP.active || !MP.pointers.has(e.pointerId)) return;
+    if (MP.heroMode || !MP.active || !MP.pointers.has(e.pointerId)) return;
     e.stopImmediatePropagation();
     const p = MP.pointers.get(e.pointerId); MP.pointers.delete(e.pointerId);
     if (MP.ptrMode === 'rpan') { const shortRight = e.type === 'pointerup' && (p.b ?? 2) === 2 && Math.hypot(p.x - p.x0, p.y - p.y0) < 6; if (!MP.pointers.size) MP.ptrMode = null; if (shortRight && MP.aimSkill) setMpAim(null); return; }
@@ -854,7 +928,7 @@ function bindMpInput() {
   };
   window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
   window.addEventListener('wheel', e => {
-    if (!MP.active || e.target !== cv && isBlockingUi(e.target)) return;
+    if (MP.heroMode || !MP.active || e.target !== cv && isBlockingUi(e.target)) return;
     e.preventDefault(); e.stopImmediatePropagation(); MP.demo?.zoom(Math.exp(e.deltaY * .0012));
   }, { capture: true, passive: false });
   document.addEventListener('click', e => {
@@ -863,7 +937,7 @@ function bindMpInput() {
     e.preventDefault(); e.stopImmediatePropagation(); handleHudButton(b);
   }, true);
   window.addEventListener('keydown', e => {
-    if (!MP.active) return;
+    if (MP.heroMode || !MP.active) return;
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
     if (e.key === 'Escape') { if (MP.aimSkill) { e.preventDefault(); e.stopImmediatePropagation(); setMpAim(null); } return; }
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -876,6 +950,7 @@ function bindMpInput() {
 function showResult(e) {
   if (!MP.active || MP.resultShown) return;
   MP.resultShown = true; setMpAim(null);
+  if (MP.heroMode) document.body.classList.add('hero-ended');
   const tw = MP.tw, B = tw.game.battle, winner = e?.winner ?? B?.over?.winner ?? -1;
   const winMe = winner === MP.myTeam, col = winner >= 0 ? TEAM_COLOR(winner) : '#ffd166';
   $('#lvResult')?.classList.remove('on');
@@ -889,6 +964,146 @@ function showResult(e) {
   if (again) { again.hidden = !MP.host; again.textContent = '返回房间大厅'; }
   if (home) { home.hidden = false; home.textContent = '退出联机'; }
   tw.show('over');
+}
+
+// ---------- Hero ("单车统帅") multiplayer integration ----------
+function cleanupMpHero() {
+  clearInterval(MP.heroNetTimer); MP.heroNetTimer = 0;
+  MP.heroMode = false; MP.heroMap = {}; MP.heroMByPlayer = {};
+  try { window.twHero?.exit?.(true); } catch { }
+  document.body.classList.remove('hero-ended');
+}
+
+function ownerOfUnit(unitId) {
+  for (const [name, uid] of Object.entries(MP.heroMap || {})) if (uid === unitId) return name;
+  return null;
+}
+
+// Deterministic on all clients because B.units creation order and room.players order are identical -> seamless frame-1 camera
+function computeInitialHeroMap(B, players, mode) {
+  const map = {}, used = new Set();
+  for (const p of players || []) {
+    const team = mode === 'coop' ? 0 : (p.team ?? 0), want = HERO_TYPE_NAMES[p.heroType] ? p.heroType : 'segol';
+    const cand = B.units.filter(u => u.alive && u.team === team && !used.has(u.id));
+    const pick = cand.find(u => u.type === want) || cand.find(u => u.air === isAirHeroType(want)) || cand[0];
+    if (pick) { map[p.name] = pick.id; used.add(pick.id); }
+  }
+  return map;
+}
+
+function setupMpHero({ G, B, mode, myTeam, teamCount, players, myP }) {
+  initHero();
+  const twH = window.twHero; twH._tw = MP.tw;
+  MP.heroMap = computeInitialHeroMap(B, players, mode);
+  MP.heroMByPlayer = {};
+  MP.heroMode = true;
+  twH.attachMp({
+    host: MP.host, myTeam, teamCount, unitId: MP.heroMap[MP.self] ?? null, unitType: myP?.heroType || 'segol', localName: MP.self,
+    mpExit: () => leaveMp(),
+    mpRequest: kind => { if (MP.host) handleHeroRequest(MP.self, kind, MP.myTeam); else send({ t: 'heroReq', kind }); },
+    mpNotify: (owner, msg) => send({ t: 'toPlayer', to: owner, msg: { t: 'heroEv', ev: msg } }),
+    resolveUnitOwner: uid => ownerOfUnit(uid),
+  });
+  twH.otherUnitIds = () => Object.entries(MP.heroMap || {}).filter(([n]) => n !== MP.self).map(([, id]) => id);
+  if (MP.host) syncHostManualUnits(true);
+  // 20Hz network pump: guests report semantic inputs (never unit IDs or screen coords); host reconciles ownership & stale keys
+  clearInterval(MP.heroNetTimer);
+  MP.heroNetTimer = setInterval(() => {
+    if (!MP.active || !MP.heroMode) return;
+    if (MP.host) syncHostManualUnits(false);
+    else if (!MP.resultShown && twH.active) {
+      const inp = twH.getNetInput();
+      if (inp) send({ t: 'heroIn', in: inp });
+    }
+  }, 50);
+}
+
+function syncHostManualUnits(init = false) {
+  const B = MP.tw?.game?.battle; if (!B || !MP.host || !MP.heroMode) return;
+  const twH = window.twHero, now = performance.now();
+  const want = new Map(), activeNames = new Set((MP.room?.players || []).map(p => p.name));
+  for (const [name, uid] of Object.entries(MP.heroMap || {})) {
+    if (!activeNames.has(name) && name !== MP.self) continue; // disconnected player -> vehicle reverts to AI
+    const u = B.units.find(x => x.id === uid); if (!u) continue;
+    if (name === MP.self) {
+      if (twH?.m && twH.heroId === uid) { want.set(uid, twH.m); MP.heroMByPlayer[name] = twH.m; }
+    } else {
+      let m = MP.heroMByPlayer[name];
+      if (!m) {
+        const aimYaw = u.a || 0;
+        m = MP.heroMByPlayer[name] = { id: uid, _uid: uid, fwd: 0, turn: 0, strafe: 0, climb: 0, alt: u.y || u.T?.alt0 || 2, aimYaw, aimX: u.x + Math.cos(aimYaw) * 6, aimY: u.y, aimZ: u.z + Math.sin(aimYaw) * 6, fire: false, altSeq: 0, _altDone: 0, lockTarget: null, _at: now };
+      }
+      m.id = uid; m._uid = uid;
+      if (!init && now - (m._at || 0) > 900) { m.fwd = 0; m.turn = 0; m.strafe = 0; m.climb = 0; m.fire = false; } // anti stuck-key
+      want.set(uid, m);
+    }
+  }
+  for (const k of [...B.manualUnits.keys()]) if (!want.has(k)) B.manualUnits.delete(k);
+  for (const [k, m] of want) if (B.manualUnits.get(k) !== m) B.manualUnits.set(k, m);
+}
+
+// Runs ONLY on host. `from` and `team` are stamped by the server from the sender's authenticated socket membership.
+// Client packets carry NO unitId: a guest can only ever drive whatever vehicle the host's heroMap currently assigns to `from`.
+function applyGuestHeroInput(from, teamStamp, inp) {
+  if (!MP.host || !MP.heroMode || !MP.active || !from || !inp) return;
+  const p = (MP.room?.players || []).find(x => x.name === from);
+  const expectedTeam = p ? (MP.mode === 'coop' ? 0 : (p.team ?? teamStamp)) : null;
+  if (expectedTeam == null || (teamStamp != null && teamStamp !== expectedTeam)) return;
+  const B = MP.tw?.game?.battle; if (!B) return;
+  const uid = MP.heroMap[from]; if (uid == null) return;
+  const u = B.units.find(x => x.id === uid);
+  if (!u || !u.alive || u.team !== expectedTeam) return;
+  const m = MP.heroMByPlayer[from]; if (!m) return;
+  m.fwd = +inp.fwd || 0; m.turn = +inp.turn || 0; m.strafe = +inp.strafe || 0; m.climb = +inp.climb || 0;
+  if (Number.isFinite(+inp.aimYaw)) m.aimYaw = +inp.aimYaw;
+  if (Number.isFinite(+inp.aimX)) m.aimX = +inp.aimX;
+  if (Number.isFinite(+inp.aimY)) m.aimY = +inp.aimY;
+  if (Number.isFinite(+inp.aimZ)) m.aimZ = +inp.aimZ;
+  m.fire = !!inp.fire;
+  if (Number.isFinite(inp.altSeq) && (inp.altSeq >>> 0) >= (m.altSeq || 0)) m.altSeq = inp.altSeq >>> 0;
+  m.lockTarget = inp.lockId ? (B.units.find(x => x.id === inp.lockId && x.alive && x.team !== u.team) || null) : null;
+  m._at = performance.now();
+}
+
+// Host-authoritative vehicle switching / dead-unit takeover within the requesting player's own faction.
+function handleHeroRequest(from, kind, teamStamp) {
+  const B = MP.tw?.game?.battle; if (!B || !MP.host || !MP.heroMode || !MP.active || B.over) return;
+  const p = (MP.room?.players || []).find(x => x.name === from);
+  const team = p ? (MP.mode === 'coop' ? 0 : (p.team ?? teamStamp ?? 0)) : (from === MP.self ? MP.myTeam : null);
+  if (team == null) return;
+  const othersUsed = new Set(Object.entries(MP.heroMap || {}).filter(([n]) => n !== from).map(([, id]) => id));
+  const pool = B.units.filter(u => u.alive && u.team === team && !othersUsed.has(u.id));
+  if (!pool.length) return;
+  const prevId = MP.heroMap[from] ?? null;
+  const cur = prevId != null ? B.units.find(u => u.id === prevId) : null;
+  let next = null;
+  if (kind === 'take') {
+    if (cur?.alive) return;
+    const sameKind = cur ? pool.filter(u => u.air === cur.air) : [];
+    next = sameKind[0] || pool[0];
+  } else {
+    const idx = pool.findIndex(u => u.id === prevId);
+    next = pool[(idx + 1) % pool.length];
+  }
+  if (!next || next.id === prevId) return;
+  if (prevId != null) B.manualUnits.delete(prevId);
+  MP.heroMap[from] = next.id;
+  if (from === MP.self) {
+    window.twHero?.setMpHeroUnit?.(next.id);
+  } else {
+    const m = MP.heroMByPlayer[from];
+    if (m) {
+      m.id = next.id; m._uid = next.id; m.fwd = 0; m.turn = 0; m.strafe = 0; m.climb = 0; m.fire = false;
+      m.alt = next.y || 2; m.aimX = next.x; m.aimY = next.y; m.aimZ = next.z; m._altDone = m.altSeq || 0; m.lockTarget = null; m._at = performance.now();
+    }
+  }
+  syncHostManualUnits(true);
+}
+
+function releaseHeroPlayer(name) {
+  const B = MP.tw?.game?.battle, uid = MP.heroMap?.[name];
+  if (uid != null && B) B.manualUnits.delete(uid);
+  delete MP.heroMap[name]; delete MP.heroMByPlayer[name];
 }
 
 // ---------- Boot ----------
