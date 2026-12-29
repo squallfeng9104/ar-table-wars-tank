@@ -27,6 +27,16 @@ const C = {
   concrete: '#93a7b0', dark: '#4d5a68', brick: '#b9573f', sand: '#dcb35f', steel: '#3f7288', roof: '#6f9a80', bank: '#7f95a0',
 };
 
+const TRI_ANGLES = [-Math.PI / 2, Math.PI / 6, 5 * Math.PI / 6]; // -90°, 30°, 150° (exact 120° three-way symmetry)
+// Point in sector-local polar coordinates: rad = outward along sector axis, tan = sideways (CCW tangent), rotRad = local X along radial axis
+function triPlace(angles, rad, tan, w, d, h, rotLocal = 0, color = C.concrete, kind = 'box', extra = {}) {
+  return angles.map(a => ({
+    kind, x: +(rad * Math.cos(a) - tan * Math.sin(a)).toFixed(4), z: +(rad * Math.sin(a) + tan * Math.cos(a)).toFixed(4),
+    w, d, h, rot: +(a + (rotLocal ? 0 : Math.PI / 2)).toFixed(4), color, ...extra,
+  }));
+}
+const triAnchors = R => TRI_ANGLES.map(a => [+(R * Math.cos(a)).toFixed(4), +(R * Math.sin(a)).toFixed(4)]);
+
 export const MAPS = [
   {
     id: 'oak-classic', nameZh: '经典橡木桌', nameEn: 'Classic Oak Table', tw: 1.24, td: .80, camD: 1.12,
@@ -182,6 +192,59 @@ export const MAPS = [
       { kind: 'plat', x: .65, z: -.38, w: .18, d: .15, h: .07, sides: [Math.PI / 2], rw: .14, run: .25, color: C.roof },
       { kind: 'plat', x: -.65, z: .38, w: .18, d: .15, h: .07, sides: [-Math.PI / 2], rw: .14, run: .25, color: C.roof },
       { kind: 'plat', x: .65, z: .38, w: .18, d: .15, h: .07, sides: [-Math.PI / 2], rw: .14, run: .25, color: C.roof },
+    ],
+  },
+  {
+    // Flagship 3-player FFA map: exact 120° three-fold symmetry, 3 equal-approach bastions + central contested hill.
+    // Explicit spawn anchors in metres ensure 1v1, 2v? and 3-way all have clear, equidistant deployment zones.
+    id: 'triad-bastion', nameZh: '三角棱堡（三方推荐）', nameEn: 'Triad Bastion (3P)', tw: 2.10, td: 1.62, camD: 2.08,
+    maxGround: 7, drones: 2, tier: 3, holdPoint: [0, 0], mp3: true, spawns3: triAnchors(.62),
+    props: [['mug', -.80, -.06, .4], ['plant', .80, -.06, -.4], ['books', -.90, -.56, .2]],
+    blocks: [
+      // Central contested high ground with 3 ramps pointing straight down each player's approach lane
+      { kind: 'plat', x: 0, z: 0, w: .28, d: .28, h: .058, sides: TRI_ANGLES, rw: .16, run: .22, color: C.roof },
+      // Per-sector rear bastion wall (behind each spawn) and flanking shields
+      ...triPlace(TRI_ANGLES, .755, 0, .30, .045, .082, 0, C.brick),
+      ...triPlace(TRI_ANGLES, .58, .25, .16, .04, .070, 0, C.sand),
+      ...triPlace(TRI_ANGLES, .58, -.25, .16, .04, .070, 0, C.sand),
+      // Mid-field cover teeth guarding the two flanks of each central ramp (keeps the ramp lane itself open)
+      ...triPlace(TRI_ANGLES, .35, .18, .11, .04, .066, 0, C.concrete),
+      ...triPlace(TRI_ANGLES, .35, -.18, .11, .04, .066, 0, C.concrete),
+      // Outer ring cover clusters for wide flanking manoeuvres between the three lanes
+      ...TRI_ANGLES.flatMap(a => {
+        const b = a + Math.PI / 3, r = .66, x = r * Math.cos(b), z = r * Math.sin(b);
+        return [
+          { kind: 'box', x: +x.toFixed(4), z: +z.toFixed(4), w: .14, d: .042, h: .074, rot: +(b + Math.PI / 2).toFixed(4), color: C.dark },
+          { kind: 'cyl', x: +((r + .11) * Math.cos(b)).toFixed(4), z: +((r + .11) * Math.sin(b)).toFixed(4), r: .034, h: .072, color: C.steel },
+        ];
+      }),
+    ],
+  },
+  {
+    // Second 3-player terrain: elevated radial bridges + three radial cross-sector walls with breach gaps.
+    // Encourages lane pushes along bridges plus flanking cuts between neighbouring sectors.
+    id: 'tri-bridges', nameZh: '三川天桥（三方推荐）', nameEn: 'Tri-Bridge Nexus (3P)', tw: 1.96, td: 1.56, camD: 2.02,
+    maxGround: 7, drones: 2, tier: 3, holdPoint: [0, 0], mp3: true, spawns3: triAnchors(.65),
+    props: [['laptop', -.78, .48, -.5], ['mug', .78, .48, .5], ['plant', 0, .46, 0]],
+    blocks: [
+      // 3 elevated sky-bridges along the sector lanes (drive up from your side, fight across the span, descend inward)
+      ...TRI_ANGLES.map(a => ({
+        kind: 'plat', x: +(.30 * Math.cos(a)).toFixed(4), z: +(.30 * Math.sin(a)).toFixed(4),
+        w: .16, d: .14, h: .06, rot: +a.toFixed(4), sides: [a, a + Math.PI], rw: .14, run: .15, color: C.steel,
+      })),
+      // Central low ring covers (centre point itself open for close brawls)
+      ...TRI_ANGLES.map(a => ({ kind: 'cyl', x: +(.11 * Math.cos(a)).toFixed(4), z: +(.11 * Math.sin(a)).toFixed(4), r: .024, h: .052, color: C.sand })),
+      // Radial sector dividers along the 3 true boundary angles (-30°, 90°, 210°), broken into inner & outer segments with a breach gap
+      ...[-Math.PI / 6, Math.PI / 2, 7 * Math.PI / 6].flatMap(b => [
+        { kind: 'box', x: +(.18 * Math.cos(b)).toFixed(4), z: +(.18 * Math.sin(b)).toFixed(4), w: .10, d: .042, h: .092, rot: +b.toFixed(4), color: C.brick },
+        { kind: 'box', x: +(.63 * Math.cos(b)).toFixed(4), z: +(.63 * Math.sin(b)).toFixed(4), w: .16, d: .042, h: .092, rot: +b.toFixed(4), color: C.concrete },
+      ]),
+      // Spawn protection cover: outer side wings clear of bridge ramps and boundary walls
+      ...triPlace(TRI_ANGLES, .75, .24, .15, .04, .074, 0, C.sand),
+      ...triPlace(TRI_ANGLES, .75, -.24, .15, .04, .074, 0, C.sand),
+      // Mid-lane flank pillboxes outside bridge ramps
+      ...triPlace(TRI_ANGLES, .42, .25, .11, .045, .078, 0, C.dark),
+      ...triPlace(TRI_ANGLES, .42, -.25, .11, .045, .078, 0, C.dark),
     ],
   },
 ];

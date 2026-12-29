@@ -93,7 +93,7 @@ const show = s => { state = s; document.body.dataset.state = s; }; let toastK = 
 function toast(t, key = 'msg', ms = 0) { const e = $('#toast'); if (t == null) { if (toastK === key) { e.classList.remove('on'); toastK = null; } return; } if (toastK === key && e.textContent === t) return; toastK = key; e.textContent = t; e.classList.add('on'); clearTimeout(e._t); if (ms) e._t = setTimeout(() => toast(null, key), ms); }
 function panel(title, text, buttons) { const p = $('#panel'); p.querySelector('h2').textContent = title; p.querySelector('p').textContent = text || ''; const b = p.querySelector('.acts'); b.replaceChildren(...buttons.map(([t, f, cls]) => { const e = document.createElement('button'); e.className = 'btn ' + (cls || ''); e.textContent = t; e.onclick = () => { p.classList.remove('on'); f(); }; return e; })); p.classList.add('on'); }
 let shown = ''; const wrapPips = [$('#mine'), $('#foe')];
-function pips() { const B = game.battle; if (!B) return; if (B.t - (hudTactical._t || -1) > .12) { hudTactical._t = B.t; hudTactical(); } const L = [0, 1].map(t => B.units.filter(u => u.team === t).map(u => (u.air ? 'a' : 'g') + (u.alive ? 1 : 0)).sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : b[1] - a[1])).join()), key = L.join('|') + B.charges[0].airstrike; if (key === shown) return; shown = key; L.forEach((s, t) => { wrapPips[t].replaceChildren(...s.split(',').map(k => { const e = document.createElement('i'); e.className = (k[0] === 'a' ? 'air' : '') + (k[1] === '1' ? '' : ' off'); return e; })); wrapPips[t].setAttribute('aria-label', String(B.alive(t).length)); }); }
+function pips() { if (window.twMp?.active) return; const B = game.battle; if (!B) return; if (B.t - (hudTactical._t || -1) > .12) { hudTactical._t = B.t; hudTactical(); } const L = [0, 1].map(t => B.units.filter(u => u.team === t).map(u => (u.air ? 'a' : 'g') + (u.alive ? 1 : 0)).sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : b[1] - a[1])).join()), key = L.join('|') + B.charges[0].airstrike; if (key === shown) return; shown = key; L.forEach((s, t) => { wrapPips[t].replaceChildren(...s.split(',').map(k => { const e = document.createElement('i'); e.className = (k[0] === 'a' ? 'air' : '') + (k[1] === '1' ? '' : ' off'); return e; })); wrapPips[t].setAttribute('aria-label', String(B.alive(t).length)); }); }
 
 // ---------- tactical command HUD ----------
 const SKILL_BTNS = {}, RADIUS = { smoke: 2.35, ew: 3.5, recon: 4.0, cluster: 2.4, mine: 1.8 }, COLOR = { smoke: '#c9cfd4', ew: '#4db8ff', recon: '#5ce1e6', cluster: '#ffb347', mine: '#ff7a59' };
@@ -142,6 +142,7 @@ function hudObjectives(B) {
   if (key && key !== objKey) { objKey = key; el.innerHTML = html; }
 }
 function hudTactical() {
+  if (window.twMp?.active) { window.twMp.refreshHud?.(); return; }
   const B = game?.battle; if (!B) return;
   const prep = B.phase === 'prep';
   $('#prep').classList.toggle('on', prep);
@@ -528,7 +529,13 @@ const P = new Map(); let mode = null, start = null, lasso = $('#lasso'), aiming 
 const at = e => [e.clientX / W, e.clientY / H]; const me = () => game.battle?.units.filter(u => u.alive && u.team === 0) || [];
 canvas.addEventListener('pointerdown', e => {
   const isMouse = e.pointerType === 'mouse';
-  if (isMouse && e.button === 2) { if (aiming) { P.clear(); mode = null; lasso.classList.remove('on'); aim(false); } return; }   // right click cancels aiming
+  if (isMouse && (e.button === 2 || e.button === 1)) {
+    if (ar?.virtual) {
+      e.preventDefault(); try { canvas.setPointerCapture?.(e.pointerId); } catch { }
+      P.clear(); P.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, b: e.button }); mode = 'rpan'; lasso.classList.remove('on'); return;
+    }
+    if (e.button === 2 && aiming) { P.clear(); mode = null; lasso.classList.remove('on'); aim(false); } return;   // non-virtual: right click cancels aiming
+  }
   if (isMouse && e.button !== 0) return;
   if (aiming && !isMouse && P.size >= 1) { P.clear(); mode = 'cancel'; lasso.classList.remove('on'); aim(false); return; }        // touch: second contact cancels aiming
   try { canvas.setPointerCapture?.(e.pointerId); } catch { } P.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: performance.now() });
@@ -539,6 +546,7 @@ canvas.addEventListener('pointerdown', e => {
 let aim0 = null, aimed = null; function setAim(a, b) { let dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz); if (l < .5) { const f = new THREE.Vector3(0, 0, -1).applyQuaternion(game.cam.quaternion), m = Math.hypot(f.x, f.z) || 1; dx = f.x / m; dz = f.z / m; aimed = { x: a[0], z: a[1], dx, dz }; } else aimed = { x: (a[0] + b[0]) / 2, z: (a[1] + b[1]) / 2, dx: dx / l, dz: dz / l }; game.setAim(aimed); }
 canvas.addEventListener('pointermove', e => {
   const p = P.get(e.pointerId); if (!p) return; const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY; const far = Math.hypot(p.x - p.x0, p.y - p.y0) > 11;
+  if (mode === 'rpan') { if (ar?.virtual) ar.pan(dx / W * 1.8, dy / H * 1.8); return; }
   if (mode === 'pinch') { if (!ar?.virtual) return; const [a, b] = [...P.values()]; if (!b) return; const d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch) ar.zoom(pinch / d); pinch = d; ar.pan(dx / W / 2, dy / H / 2); return; }
   if (mode === 'aim') { const q = game.pickTable(...at(e)); if (q) setAim(aim0, q); return; }
   if (aiming && BY_ID[aimSkill]?.aim === 'point') { const q = game.pickTable(...at(e)); const sr = aimSkill === 'smoke' ? Math.min(3.2, 2.35 + (game.battle?.rules?.skillFx?.smokeRadius || 0)) : RADIUS[aimSkill]; if (q) game.setAim({ kind: 'circle', x: q[0], z: q[1], r: sr || 2, color: COLOR[aimSkill] || '#5bb8ff' }); return; }
@@ -546,7 +554,7 @@ canvas.addEventListener('pointermove', e => {
   if (ar?.virtual) { mode = 'orbit'; ar.turn(dx / W, dy / H); return; } if (state !== 'fight') return; mode = 'lasso'; const cx = (p.x0 + p.x) / 2, cy = (p.y0 + p.y) / 2, r = Math.hypot(p.x - p.x0, p.y - p.y0) / 2; lasso.style.cssText = `left:${cx - r}px;top:${cy - r}px;width:${2 * r}px;height:${2 * r}px`; lasso.classList.add('on'); pick(cx, cy, r);
 });
 function pick(cx, cy, r) { game.sel.clear(); for (const u of me()) { if (selGroup !== 'all' && u.group !== selGroup) continue; const s = game.screen(u, W, H); if (s && Math.hypot(s[0] - cx, s[1] - cy) < r + 10) game.sel.add(u.id); } }
-const lift = e => { const p = P.get(e.pointerId); if (!p) return; P.delete(e.pointerId); if (mode === 'pinch') { if (!P.size) mode = null; return; } lasso.classList.remove('on'); if (mode === 'aim') { if (e.type === 'pointerup' && aimed) castSkill(aimSkill, aimed); aim(false); mode = null; return; } if (!mode && e.type === 'pointerup' && state === 'fight') tap(p.x, p.y); mode = null; };
+const lift = e => { const p = P.get(e.pointerId); if (!p) return; P.delete(e.pointerId); if (mode === 'rpan') { const shortRight = e.type === 'pointerup' && (p.b ?? 2) === 2 && Math.hypot(p.x - p.x0, p.y - p.y0) < 6; if (!P.size) mode = null; if (shortRight && aiming) { P.clear(); lasso.classList.remove('on'); aim(false); } return; } if (mode === 'pinch') { if (!P.size) mode = null; return; } lasso.classList.remove('on'); if (mode === 'aim') { if (e.type === 'pointerup' && aimed) castSkill(aimSkill, aimed); aim(false); mode = null; return; } if (!mode && e.type === 'pointerup' && state === 'fight') tap(p.x, p.y); mode = null; };
 canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift); canvas.addEventListener('wheel', e => { if (ar?.virtual) { e.preventDefault(); ar.zoom(Math.exp(e.deltaY * .0012)); } }, { passive: false }); for (const n of ['gesturestart', 'gesturechange', 'contextmenu', 'dblclick']) addEventListener(n, e => e.preventDefault(), { passive: false });
 function tap(x, y) {
   const G = game, B = G.battle; if (!B) return;
@@ -581,7 +589,7 @@ const selOne = () => { const B = game?.battle, s = [...game.sel]; return s.lengt
 $('#ucHold').onclick = () => { const B = game?.battle, u = selOne(); if (B && u) B.orderHold([u.id]); hudTactical(); };
 $('#ucDisperse').onclick = () => { const B = game?.battle, u = selOne(); if (B && u) B.orderDisperse([u.id]); };
 $('#ucCancel').onclick = () => { const B = game?.battle, u = selOne(); if (B && u) B.cancelOrder([u.id]); hudTactical(); };
-$('#play').onclick = camera; $('#virtual').onclick = () => virtual(true); $('#scanDone').onclick = () => scanEnd?.(); $('#again').onclick = () => { show('wait'); deploy(); }; $('#home').onclick = goHome;
+$('#play').onclick = () => (window.TW_MP && window.tw?.mp?.openLobby ? window.tw.mp.openLobby() : camera()); $('#virtual').onclick = () => virtual(true); $('#scanDone').onclick = () => scanEnd?.(); $('#again').onclick = () => { show('wait'); deploy(); }; $('#home').onclick = goHome;
 $('#pause').onclick = () => { paused = true; audio.quiet(); $('#restart').textContent = activeLevel ? T.lvResetOne : T.restart; $('#sheet').classList.add('on'); $('#rescan').hidden = !!ar?.virtual; $('#sheetLevels').hidden = !activeLevel; }; const closeSheet = () => { paused = false; $('#sheet').classList.remove('on'); }; $('#resume').onclick = closeSheet; $('#sheet .shade').onclick = closeSheet; $('#rescan').onclick = () => { closeSheet(); scan().catch(failed); }; $('#restart').onclick = () => { if (activeLevel) { closeSheet(); resetCurrentLevel(); } else { closeSheet(); show('wait'); deploy(); } }; $('#leave').onclick = () => { closeSheet(); goHome(); };
 const reopenSetup = () => { $('#sheet').classList.remove('on'); paused = true; setup.needed = true; show('wait'); deploy(); };
 $('#setupBtn').onclick = reopenSetup; $('#resultSetup').onclick = reopenSetup;
@@ -623,7 +631,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { aud
 (async () => {
   try {
     resize(); const bar = $('#bar'); const [m, f] = await Promise.all([loadModels(BASE + 'models/', renderer, k => bar.style.setProperty('--k', k * .9)), loadFx(BASE + 'fx/')]); lib = m; fxData = f; game = new Game({ renderer, lib, fxData, audio, onEvent }); resize(); bar.style.setProperty('--k', 1);
-    window.tw = { get game() { return game; }, get ar() { return ar; }, get state() { return state; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap };
+    window.tw = { get game() { return game; }, get ar() { return ar; }, get state() { return state; }, show, resize, tick, toast, hudTactical, stopAr, tap, pickSkill, setAr: v => { ar = v; }, setSurface: (v, tank) => { surface = v; if (tank) game.setSurface(v, tank); }, setDemoMode: v => { demoMode = v; }, setPaused: v => { paused = v; }, get base() { return BASE; }, camera, virtual, deploy, renderer, audio, THREE, tap, setup, LEVELS, MAPS, goLevels, startLevel, renderLevels, switchLanguage, setLang: l => { setLang(l); speak(); }, getLang: () => LANG, get activeLevel() { return activeLevel; }, get levelStats() { return levelStats; }, get surface() { return surface; }, get run() { return run; }, get draft() { return draftState; }, get levelEntrySnap() { return levelEntrySnap; }, resetLevel: resetCurrentLevel, resetCampaign: doResetCampaign, confirmResetCampaign, openDraft, pickDraftCard, rerollDraft, ensureDemoMap };
     if (TEST) { show('home'); window.twReady = true; return; } demoMode = true; await virtual(false); show('home'); if (TOUCH) setTimeout(() => import('./ar.js').then(m => m.preload({ base: BASE, model: false })).catch(e => console.warn('preload', e?.message)), 1500); try { if (sessionStorage.getItem(MARK)) { sessionStorage.removeItem(MARK); toast(T.allowed, 'msg', 6000); } } catch { }
   } catch (e) { console.error(e); panel(T.fail, String(e?.message || e).slice(0, 200), [[T.retry, () => location.reload(), 'main']]); }
 })();

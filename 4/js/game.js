@@ -227,7 +227,7 @@ export class Game {
     if (u.beam && u.beam.ex != null) this.beam(v, u, dt);
   }
   beam(v, u, dt) {
-    const b = u.beam, F = this.fx, A = this.tip(u), E = new V3(b.ex, b.ey, b.ez), t = b.T - b.t, k = Math.min(1, t * 14) * Math.min(1, b.t * 9), col = u.team ? [1, .10, .04] : [.10, .50, 1]; F.beam(A, E, col, k, .034 + .014 * k); F.light(A.x, A.y, A.z, ...col, .9 * k, .05, 2); F.light(E.x, E.y + .08, E.z, ...(b.hit || b.n ? [1, .55, .25] : col), 2.1 * k, .05, 2.6);
+    const b = u.beam, F = this.fx, A = this.tip(u), E = new V3(b.ex, b.ey, b.ez), t = b.T - b.t, k = Math.min(1, t * 14) * Math.min(1, b.t * 9), col = (TEAM[u.team]?.glow || TEAM[0].glow); F.beam(A, E, col, k, .034 + .014 * k); F.light(A.x, A.y, A.z, ...col, .9 * k, .05, 2); F.light(E.x, E.y + .08, E.z, ...(b.hit || b.n ? [1, .55, .25] : col), 2.1 * k, .05, 2.6);
     if (b.hit || b.n) { const N = b.n ? new V3(b.n.n[0], b.n.n[1], b.n.n[2]) : new V3(-b.dx, .5, -b.dz); v.bs = (v.bs || 0) + dt * 170; const n = v.bs | 0; v.bs -= n; F.sparks(E.x, E.y, E.z, n, { dir: N, cone: .8, speed: 4.4, life: .5, size: .013 }); if (rand() < dt * 26) F.puffs.put(E.x, E.y, E.z, N.x * .4, .5, N.z * .4, 1.1, .3, .29, .28, .3, .04, .3, .4); if (b.hit) { const q = this.vis.get(b.hit.id); if (q) q.hot = Math.min(1.3, q.hot + dt * 2.2); } }
     if (b.n) { const l = v.lb; if (!l || Math.hypot(l[0] - E.x, l[1] - E.z) > .07) { v.lb = [E.x, E.z]; this.world.scorch(E.x, E.y, E.z, .12, 1, this.world.meet(E.x, E.y, E.z, E.x - A.x, E.y - A.y, E.z - A.z, b.n.wall), true); } }
   }
@@ -278,7 +278,7 @@ export class Game {
     }
     for (const z of Z.jam) { const y = Math.max(.02, F.floor(z.x, z.z)); M.put(z.x, y, z.z, q0, z.r, z.r, 0, .07, [.2, .65, 1], .35 * Math.min(1, z.t)); }
     for (const z of Z.recon) { const y = Math.max(.02, F.floor(z.x, z.z)); M.put(z.x, y, z.z, q0, z.r, z.r, 0, .06, [.25, .9, 1], .3 * Math.min(1, z.t)); }
-    for (const m of Z.mines) { const y = Math.max(.02, F.floor(m.x, m.z)); M.put(m.x, y, m.z, q0, .22, .22, 0, .04, m.team ? [1, .35, .25] : [.25, .7, 1], .6); }
+    for (const m of Z.mines) { const y = Math.max(.02, F.floor(m.x, m.z)); M.put(m.x, y, m.z, q0, .22, .22, 0, .04, (TEAM[m.team]?.glow || TEAM[0].glow), .6); }
     if (B.objective) {
       const O = B.objective, y = Math.max(.02, F.floor(O.x, O.z));
       const col = O.owner === 0 ? [.3, .72, 1] : O.owner === 1 ? [1, .35, .27] : O.contested ? [1, .65, .23] : [1, .82, .4];

@@ -247,4 +247,39 @@ export class Field {
     if (viewer) { const d = s => { let x = 0, z = 0; for (const q of s) { x += q[0]; z += q[1]; } return Math.hypot(x / s.length - viewer[0], z / s.length - viewer[1]); }; if (d(A) > d(B)) return [B, A]; }
     return [A, B];
   }
+
+  // Multi-faction deployment zones (e.g. 3-player FFA): 3 separated clusters around explicit map anchors or a 3-way triangle.
+  // anchorsMetres: optional [[mx, mz], ...] in surface/table metres; coordinates are converted to game units here.
+  spawnsForTeams(teamCount, count, anchorsMetres = null) {
+    if (teamCount <= 2) return this.spawns(count, null);
+    const { nx, nz, wall, dist, cell } = this, P = [];
+    for (let p = 0; p < nx * nz; p++) if (!wall[p] && dist[p] > .62) P.push(p);
+    if (!P.length) return Array.from({ length: teamCount }, () => [[0, 0]]);
+    let mx = 0, mz = 0; for (const p of P) { mx += this.cx(p); mz += this.cz(p); } mx /= P.length; mz /= P.length;
+    let anchors;
+    if (Array.isArray(anchorsMetres) && anchorsMetres.length >= teamCount) {
+      anchors = anchorsMetres.slice(0, teamCount).map(a => [a[0] / this.tank, a[1] / this.tank]);
+    } else {
+      const rx = nx * cell * .33, rz = nz * cell * .33;
+      anchors = [-Math.PI / 2, Math.PI / 6, 5 * Math.PI / 6].slice(0, teamCount).map(a => [mx + Math.cos(a) * rx, mz + Math.sin(a) * rz]);
+    }
+    const chosen = [], out = [];
+    for (const c of anchors) {
+      const pts = [];
+      for (let gap = 1.5; gap >= .8 && pts.length < count; gap -= .12) {
+        pts.length = 0;
+        const cand = P.map(p => ({ x: this.cx(p), z: this.cz(p) }))
+          .filter(q => Math.hypot(q.x - c[0], q.z - c[1]) < 7.5 && chosen.every(ch => Math.hypot(ch.x - q.x, ch.z - q.z) > 2.2))
+          .sort((a, b) => Math.hypot(a.x - c[0], a.z - c[1]) - Math.hypot(b.x - c[0], b.z - c[1]));
+        for (const q of cand) {
+          if (pts.every(u => Math.hypot(u[0] - q.x, u[1] - q.z) >= gap * (Math.abs(q.x - c[0]) + Math.abs(q.z - c[1]) > .1 ? 1 : .7))) pts.push([q.x, q.z]);
+          if (pts.length >= count) break;
+        }
+      }
+      while (pts.length < count) { const q = P[(pts.length * 37) % P.length]; pts.push([this.cx(q), this.cz(q)]); }
+      for (const [x, z] of pts) chosen.push({ x, z });
+      out.push(pts);
+    }
+    return out;
+  }
 }
